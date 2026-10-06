@@ -268,6 +268,7 @@ jobs:
       # Reuse the isolated UI-test host and runner built once for all six
       # suites. Local split build/test invocations also require a shared run ID.
       FLASH_GHOSTTY_UI_TEST_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      FLASH_GHOSTTY_CI_AUTOMATION_CONSENT: "true"
     steps:
       - name: Checkout fork
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

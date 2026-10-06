@@ -30,6 +30,12 @@ final class GhosttyWindowLifecycleUITests: GhosttyCustomConfigCase {
         app.activate()
         XCTAssertTrue(waitForSessionCount(1, in: app.windows.firstMatch))
 
+        #if DEBUG && GHOSTTY_RUN_UI_TESTS && GHOSTTY_CI_AUTOMATION_CONSENT
+        try prepareCIAppleEventConsent(in: bundleIdentifier)
+        // Consent may change activation; establish the focus scenario afterward.
+        app.activate()
+        #endif
+
         app.typeKey("t", modifierFlags: .command)
         XCTAssertTrue(waitForSessionCount(2, in: app.windows.firstMatch))
         XCTAssertEqual(app.windows.count, 1)
@@ -233,8 +239,7 @@ final class GhosttyWindowLifecycleUITests: GhosttyCustomConfigCase {
     }
 
     @MainActor
-    @discardableResult
-    private func runScript(_ body: String, in bundleIdentifier: String) throws -> NSAppleEventDescriptor {
+    private func registeredScriptApplicationURL(in bundleIdentifier: String) throws -> URL {
         // XCTest can launch an app in a temporary build directory without
         // registering its bundle identifier with LaunchServices. Resolve the
         // sibling build product directly from this test bundle's runner.
@@ -278,6 +283,13 @@ final class GhosttyWindowLifecycleUITests: GhosttyCustomConfigCase {
                 NSLocalizedDescriptionKey: "Could not register the isolated AppleScript application",
             ])
         }
+        return applicationURL
+    }
+
+    @MainActor
+    @discardableResult
+    private func runScript(_ body: String, in bundleIdentifier: String) throws -> NSAppleEventDescriptor {
+        let applicationURL = try registeredScriptApplicationURL(in: bundleIdentifier)
         let escapedPath = applicationURL.path
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -301,3 +313,123 @@ final class GhosttyWindowLifecycleUITests: GhosttyCustomConfigCase {
         return result
     }
 }
+
+#if DEBUG && GHOSTTY_RUN_UI_TESTS && GHOSTTY_CI_AUTOMATION_CONSENT
+@MainActor
+private extension GhosttyWindowLifecycleUITests {
+    func prepareCIAppleEventConsent(in bundleIdentifier: String) throws {
+        guard bundleIdentifier == (try isolatedHostBundleIdentifier()),
+              Bundle.main.bundleIdentifier == "\(bundleIdentifier).uitests.xctrunner",
+              Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String == "GhosttyUITests-Runner" else {
+            throw consentError("Automatic consent requires the isolated UI-test runner and its own host")
+        }
+        let applicationURL = try registeredScriptApplicationURL(in: bundleIdentifier).resolvingSymlinksInPath()
+        let applications = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).filter {
+            $0.bundleURL?.resolvingSymlinksInPath() == applicationURL
+        }
+        guard applications.count == 1, let application = applications.first else {
+            throw consentError("Expected exactly one running isolated host at the verified build-product path")
+        }
+        let applicationBundle = try XCTUnwrap(Bundle(url: applicationURL))
+        let targetNames = ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"].compactMap {
+            applicationBundle.object(forInfoDictionaryKey: $0) as? String
+        }
+        let preflight = CIAppleEventPermissionRequest(processID: application.processIdentifier, askUser: false)
+        let status = try waitForConsent(preflight, targetNames: targetNames, mayApprove: false, timeout: 10)
+        if status == noErr { return }
+        guard status == errAEEventWouldRequireUserConsent else {
+            throw consentError("Automation preflight failed with OSStatus \(status); existing denials are respected")
+        }
+
+        let request = CIAppleEventPermissionRequest(processID: application.processIdentifier, askUser: true)
+        let result = try waitForConsent(request, targetNames: targetNames, mayApprove: true, timeout: 30)
+        guard result == noErr else {
+            throw consentError("Automation consent failed with OSStatus \(result)")
+        }
+    }
+
+    func waitForConsent(
+        _ request: CIAppleEventPermissionRequest,
+        targetNames: [String],
+        mayApprove: Bool,
+        timeout: TimeInterval
+    ) throws -> OSStatus {
+        var approved = false
+        var promptError: Error?
+        let predicate = NSPredicate { _, _ in
+            if request.status != nil { return true }
+            if mayApprove && !approved {
+                do {
+                    approved = try self.approveExpectedConsentPrompt(targetNames: targetNames)
+                } catch {
+                    promptError = error
+                    return true
+                }
+            }
+            return request.status != nil
+        }
+        let result = XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)],
+            timeout: timeout
+        )
+        if let promptError { throw promptError }
+        guard result == .completed, let status = request.status else {
+            throw consentError("Timed out waiting for the isolated host's Automation authorization")
+        }
+        return status
+    }
+
+    func approveExpectedConsentPrompt(targetNames: [String]) throws -> Bool {
+        let notifications = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter")
+        for window in notifications.windows.allElementsBoundByIndex {
+            let text = window.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+                .replacingOccurrences(of: "“", with: "\"")
+                .replacingOccurrences(of: "”", with: "\"")
+            guard text.contains("\"GhosttyUITests-Runner\"") else { continue }
+            let expectedRequest = targetNames.contains { name in
+                text.contains("\"GhosttyUITests-Runner\" wants access to control \"\(name)\"") ||
+                    text.contains("\"GhosttyUITests-Runner\" would like to control \"\(name)\"")
+            }
+            guard expectedRequest else {
+                throw consentError("Unexpected permission prompt for the UI-test runner; no approval was sent")
+            }
+            let buttons = window.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "OK"]))
+            guard buttons.count == 1, buttons.firstMatch.isEnabled else {
+                throw consentError("The isolated host's Automation prompt has no unique enabled approval button")
+            }
+            buttons.firstMatch.click()
+            return true
+        }
+        return false
+    }
+
+    func consentError(_ description: String) -> NSError {
+        NSError(domain: "GhosttyWindowLifecycleUITests.AutomationConsent", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: description,
+        ])
+    }
+}
+
+/// The permission API may block for user input. Its worker never runs Cocoa
+/// scripting or UI queries, and the test bounds its wait independently.
+private final class CIAppleEventPermissionRequest: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: OSStatus?
+
+    var status: OSStatus? {
+        lock.lock()
+        defer { lock.unlock() }
+        return result
+    }
+
+    init(processID: pid_t, askUser: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let target = NSAppleEventDescriptor(processIdentifier: processID)
+            let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, kAECoreSuite, kAEGetData, askUser)
+            self.lock.lock()
+            self.result = status
+            self.lock.unlock()
+        }
+    }
+}
+#endif

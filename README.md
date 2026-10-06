@@ -324,6 +324,10 @@ tests, and six critical end-to-end UI suites:
 - window lifecycle; and
 - session restoration.
 
+CI explicitly enables approval of the isolated UI-test runner's Automation
+prompt for its own test app before the AppleScript focus regression test.
+Local builds do not automatically approve Automation prompts.
+
 It also builds a universal Release-configuration app for `arm64` and `x86_64`
 and verifies the FLASH-Ghostty bundle identity. Developer ID signing and
 notarization are intentionally outside normal branch validation. CI currently

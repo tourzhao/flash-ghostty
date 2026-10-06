@@ -80,9 +80,16 @@ def main [
         }
     }
     let ui_test_bundle_identifier = $"com.flashghostty.app.debug.ui-tests.run-($ui_test_run_id)"
+    # This explicit workflow opt-in permits only the isolated host's Automation
+    # prompt. GITHUB_ACTIONS alone also occurs in local builds and is insufficient.
+    let ui_test_swift_flags = if ($env.FLASH_GHOSTTY_CI_AUTOMATION_CONSENT? | default "") == "true" {
+        "-DGHOSTTY_RUN_UI_TESTS -DGHOSTTY_CI_AUTOMATION_CONSENT"
+    } else {
+        "-DGHOSTTY_RUN_UI_TESTS"
+    }
     let ui_test_settings = if $include_ui_tests {
         [
-            "OTHER_SWIFT_FLAGS=-DGHOSTTY_RUN_UI_TESTS"
+            $"OTHER_SWIFT_FLAGS=($ui_test_swift_flags)"
             # Never let state-restoration UI tests share AppKit's saved-state
             # domain with a developer build or an interrupted prior test run.
             $"FLASH_GHOSTTY_APP_BUNDLE_IDENTIFIER=($ui_test_bundle_identifier)"
