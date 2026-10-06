@@ -540,6 +540,12 @@ typedef struct {
   uint64_t screen_identity;
 } ghostty_surface_scrollbar_s;
 
+typedef enum {
+  GHOSTTY_SURFACE_BOOKMARK_INVALID = 0,
+  GHOSTTY_SURFACE_BOOKMARK_INACTIVE = 1,
+  GHOSTTY_SURFACE_BOOKMARK_VALID = 2,
+} ghostty_surface_bookmark_state_e;
+
 // Config types
 
 // config.Path
@@ -1195,6 +1201,17 @@ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
 GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
 GHOSTTY_API ghostty_surface_scrollbar_s ghostty_surface_scrollbar(ghostty_surface_t);
+// Capture the visible top-left (including the live screen). At most five
+// bookmarks exist per surface. IDs are surface-scoped; zero means failure.
+GHOSTTY_API uint64_t ghostty_surface_bookmark_create(ghostty_surface_t);
+// Resolve a retained content row. INACTIVE refers to another live screen and
+// may become VALID again; only INVALID means its content/storage is gone.
+// The optional row output is written for VALID and INACTIVE results.
+GHOSTTY_API ghostty_surface_bookmark_state_e ghostty_surface_bookmark_resolve(
+    ghostty_surface_t, uint64_t, uint64_t*);
+GHOSTTY_API bool ghostty_surface_bookmark_scroll(ghostty_surface_t, uint64_t);
+// Releasing an unknown or previously released ID is a safe no-op.
+GHOSTTY_API void ghostty_surface_bookmark_release(ghostty_surface_t, uint64_t);
 GHOSTTY_API bool ghostty_surface_scroll_to_row_if_history_matches(
     ghostty_surface_t,
     uint64_t,

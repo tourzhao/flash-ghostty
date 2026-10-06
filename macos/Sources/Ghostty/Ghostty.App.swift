@@ -514,7 +514,10 @@ extension Ghostty {
                 // Set data for each type
                 for item in contentArray {
                     guard let type = NSPasteboard.PasteboardType(mimeType: item.mime) else { continue }
-                    pasteboard.setData(item.data, forType: type)
+                    let succeeded = pasteboard.setData(item.data, forType: type)
+                    if location == GHOSTTY_CLIPBOARD_STANDARD && item.mime == "text/plain" {
+                        surfaceView.recordSelectionCopyWrite(succeeded: succeeded)
+                    }
                 }
                 return
             }

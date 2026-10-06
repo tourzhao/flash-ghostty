@@ -89,6 +89,9 @@ renderer: Renderer,
 /// The render state
 renderer_state: rendererpkg.State,
 
+/// Surface-owned anchors into terminal content, protected by renderer_state.
+bookmarks: terminal.Terminal.BookmarkSet = .{},
+
 /// The renderer thread manager
 renderer_thread: rendererpkg.Thread,
 
@@ -690,6 +693,7 @@ pub fn init(
     // Outside the block, IO has now taken ownership of our temporary state
     // so we can just defer this and not the subcomponents.
     errdefer self.io.deinit();
+    errdefer self.bookmarks.deinit(&self.io.terminal);
 
     // Report initial cell size on surface creation
     _ = try rt_app.performAction(
@@ -824,6 +828,7 @@ pub fn deinit(self: *Surface) void {
     self.renderer.deinit();
     self.io_thread.deinit();
     self.mouse.selection_gesture.deinit(&self.io.terminal);
+    self.bookmarks.deinit(&self.io.terminal);
     self.io.deinit();
 
     if (self.inspector) |v| {
@@ -4901,6 +4906,35 @@ pub fn scrollbarSnapshot(self: *Surface) terminal.Scrollbar {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     return self.renderer_state.terminal.scrollbar();
+}
+
+pub fn bookmarkCreate(self: *Surface) Allocator.Error!u64 {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.bookmarks.create(self.renderer_state.terminal);
+}
+
+pub fn bookmarkResolve(self: *Surface, id: u64) terminal.Terminal.BookmarkSet.Resolution {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.bookmarks.resolve(self.renderer_state.terminal, id);
+}
+
+pub fn bookmarkScroll(self: *Surface, id: u64) !bool {
+    const did_scroll = did_scroll: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :did_scroll self.bookmarks.scroll(self.renderer_state.terminal, id);
+    };
+    if (!did_scroll) return false;
+    try self.queueRender();
+    return true;
+}
+
+pub fn bookmarkRelease(self: *Surface, id: u64) void {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    self.bookmarks.release(self.renderer_state.terminal, id);
 }
 
 /// Atomically validate a saved history identity and scroll to its row. The

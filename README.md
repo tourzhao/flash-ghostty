@@ -54,7 +54,9 @@ their files and output.
    latest detected instruction. The selected terminal's working directory is
    shown in the header above it.
 2. Use the folder button in the working-directory header to show or hide the
-   right file browser for the selected session.
+   right file browser for the selected session. It follows the focused
+   terminal's working directory automatically when you run `cd`, including
+   `cd ..` and `cd -` in the default zsh shell.
 3. Command-click a detected local path in terminal output to open it with a
    native app or reveal it in the session's file browser.
 4. When output becomes long, scroll up and add numbered pins to the parts you
@@ -167,21 +169,33 @@ different session or substituted file.
 FLASH-Ghostty overlays lightweight navigation controls on each terminal
 surface:
 
-- once you have scrolled into history, pin the current viewport;
+- pin the current viewport, including the newest output at the bottom;
 - keep up to five numbered positions per surface;
 - click a pin to return to that exact part of terminal-owned history;
 - right-click a pin to remove it; and
-- use **Scroll to Bottom** to return to the newest output.
+- use the bottom-right **Scroll to Bottom** arrow to return to the newest
+  output. The arrow stays visible and is disabled when already at the bottom.
 
-Pins carry the terminal history identity they were created against. If that
-history is replaced or can no longer be verified, stale pins are removed rather
-than jumping to unrelated output. Pins are intentionally ephemeral and are not
-part of saved-session restoration.
+Pins follow their terminal rows through new output and window resizing. A pin
+expires when its row is removed from terminal history. Switching to another
+terminal screen temporarily disables its pins; returning to their screen makes
+them available again. Pins live with their terminal surface and are not part
+of saved-session restoration.
 
 For new sessions, FLASH-Ghostty sets
 `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` by default so Claude Code output remains
 in terminal-owned scrollback where pins can address it. This can be cleared in
 the user configuration if alternate-screen behavior is preferred.
+
+### Feedback when copying terminal text
+
+Select terminal text, then right-click in that terminal to copy it directly.
+A **Copied to Clipboard** notice appears in that terminal for three seconds after the
+clipboard write succeeds. The notice leaves terminal input and scrolling
+available, and each split shows feedback for its own selection.
+
+Right-clicking in the file browser still opens its normal context menu.
+Set `right-click-action = context-menu` to restore the terminal context menu.
 
 ### Honest workspace restoration
 
@@ -301,11 +315,13 @@ this fork's configuration.
 
 The `FLASH-Ghostty Branch Validation` workflow checks the product overlay and
 runs the shared Zig and `libghostty-vt` tests, strict Swift lint, macOS unit
-tests, and four critical end-to-end UI suites:
+tests, and six critical end-to-end UI suites:
 
 - session sidebar;
 - file browser;
-- surface navigation; and
+- terminal clipboard;
+- surface navigation;
+- window lifecycle; and
 - session restoration.
 
 It also builds a universal Release-configuration app for `arm64` and `x86_64`

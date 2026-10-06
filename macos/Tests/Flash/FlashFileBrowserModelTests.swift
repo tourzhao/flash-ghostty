@@ -101,6 +101,114 @@ struct FlashFileBrowserModelTests {
     }
 
     @Test
+    func rapidHiddenTogglesKeepOnlyTheLatestPendingDirectoryRead() async throws {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let root = makeRoot()
+        let visible = makeItem("visible.txt", in: root)
+        let hidden = makeItem(".hidden.txt", in: root, isHidden: true)
+        await fileSystem.setListing([visible], for: root)
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        await model.synchronize(sessionID: SessionID(), directory: root)
+        await fileSystem.setSuspendingLoads(true)
+        defer {
+            Task { await fileSystem.resumeAllPendingLoads(returning: []) }
+        }
+
+        var tasks = [Task { @MainActor in await model.setShowingHiddenFiles(true) }]
+        try #require(await fileSystem.waitForLoadCount(2))
+        let first = try #require(await fileSystem.recordedLoadRequests.last)
+        for choice in [false, true, false, true, false] {
+            tasks.append(Task { @MainActor in await model.setShowingHiddenFiles(choice) })
+            try #require(await waitUntil { model.showingHiddenFiles == choice })
+        }
+        #expect(model.pendingLoadCount == 1)
+        #expect(await fileSystem.recordedLoadRequests.count == 2)
+
+        #expect(await fileSystem.resumeLoad(first.id, returning: [visible, hidden]))
+        try #require(await fileSystem.waitForLoadCount(3))
+        let latest = try #require(await fileSystem.recordedLoadRequests.last)
+        #expect(!latest.showingHiddenFiles)
+        #expect(await fileSystem.resumeLoad(latest.id, returning: [visible]))
+        for task in tasks { await task.value }
+
+        #expect(model.items == [visible])
+        #expect(!model.isLoading)
+        #expect(model.errorMessage == nil)
+        #expect(await fileSystem.recordedLoadRequests.count == 3)
+        #expect(await fileSystem.cancelledLoadCount == 1)
+    }
+
+    @Test
+    func sameContextReloadCallersAwaitTheLatestSnapshot() async throws {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let root = makeRoot()
+        let original = makeItem("original.txt", in: root)
+        let latest = makeItem("latest.txt", in: root)
+        await fileSystem.setListing([original], for: root)
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        await model.synchronize(sessionID: SessionID(), directory: root)
+        await fileSystem.setSuspendingLoads(true)
+        defer {
+            Task { await fileSystem.resumeAllPendingLoads(returning: []) }
+        }
+
+        var firstReturned = false
+        let firstTask = Task { @MainActor in
+            await model.reload()
+            firstReturned = true
+        }
+        try #require(await fileSystem.waitForLoadCount(2))
+        let first = try #require(await fileSystem.recordedLoadRequests.last)
+        let secondTask = Task { @MainActor in await model.reload() }
+        try #require(await waitUntil { model.pendingLoadCount == 1 })
+        #expect(await fileSystem.recordedLoadRequests.count == 2)
+        #expect(await fileSystem.resumeLoad(first.id, returning: [original]))
+        try #require(await fileSystem.waitForLoadCount(3))
+        #expect(!firstReturned)
+
+        let last = try #require(await fileSystem.recordedLoadRequests.last)
+        #expect(await fileSystem.resumeLoad(last.id, returning: [latest]))
+        await firstTask.value
+        await secondTask.value
+        #expect(firstReturned)
+        #expect(model.items == [latest])
+        #expect(await fileSystem.cancelledLoadCount == 1)
+    }
+
+    @Test
+    func cancellingOneReloadCallerKeepsOtherCallersLatestSnapshot() async throws {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let root = makeRoot()
+        let original = makeItem("original.txt", in: root)
+        let latest = makeItem("latest.txt", in: root)
+        await fileSystem.setListing([original], for: root)
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        await model.synchronize(sessionID: SessionID(), directory: root)
+        await fileSystem.setSuspendingLoads(true)
+        defer {
+            Task { await fileSystem.resumeAllPendingLoads(returning: []) }
+        }
+
+        let firstTask = Task { @MainActor in await model.reload() }
+        try #require(await fileSystem.waitForLoadCount(2))
+        let first = try #require(await fileSystem.recordedLoadRequests.last)
+        let cancelledTask = Task { @MainActor in await model.reload() }
+        try #require(await waitUntil { model.pendingLoadCount == 1 })
+        cancelledTask.cancel()
+        await cancelledTask.value
+        #expect(model.pendingLoadCount == 1)
+        #expect(await fileSystem.resumeLoad(first.id, returning: [original]))
+
+        try #require(await fileSystem.waitForLoadCount(3))
+        let last = try #require(await fileSystem.recordedLoadRequests.last)
+        #expect(await fileSystem.resumeLoad(last.id, returning: [latest]))
+        await firstTask.value
+        #expect(model.items == [latest])
+        #expect(!model.isLoading)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test
     func differentSessionWithoutDirectoryClearsPreviousSession() async {
         let fileSystem = ControlledFlashFileBrowserFileSystem()
         let root = makeRoot()
@@ -432,11 +540,14 @@ struct FlashFileBrowserModelTests {
 
         staleTask.cancel()
         let currentTask = Task { await model.reveal(currentTarget.url) }
+        #expect(await waitUntil { model.pendingLoadCount == 1 })
+        // The old read ignores cancellation until the controlled filesystem
+        // releases it. The latest read must not start concurrently with it.
+        #expect(await fileSystem.recordedLoadRequests.count == 2)
+        #expect(await fileSystem.resumeLoad(staleLoad.id, returning: []))
         try #require(await fileSystem.waitForLoadCount(3))
         let currentLoad = try #require(await fileSystem.recordedLoadRequests.last)
 
-        #expect(await fileSystem.resumeLoad(staleLoad.id, returning: []))
-        await Task.yield()
         #expect(await fileSystem.resumeLoad(
             currentLoad.id,
             returning: [currentTarget]
@@ -820,10 +931,17 @@ struct FlashFileBrowserModelTests {
         let secondTask = Task { @MainActor in
             await model.synchronize(sessionID: SessionID(), directory: secondRoot)
         }
+        #expect(await waitUntil { model.pendingLoadCount == 1 })
+        let firstRequest = try #require(await fileSystem.recordedLoadRequests.first)
+        #expect(await fileSystem.recordedLoadRequests.count == 1)
+        let resumedFirst = await fileSystem.resumeLoad(
+            firstRequest.id,
+            returning: [firstItem]
+        )
+        #expect(resumedFirst)
         try #require(await fileSystem.waitForLoadCount(2))
 
         let requests = await fileSystem.recordedLoadRequests
-        let firstRequest = try #require(requests.first { $0.directory == firstRoot })
         let secondRequest = try #require(requests.first { $0.directory == secondRoot })
         let resumedSecond = await fileSystem.resumeLoad(
             secondRequest.id,
@@ -832,11 +950,6 @@ struct FlashFileBrowserModelTests {
         #expect(resumedSecond)
         await secondTask.value
 
-        let resumedFirst = await fileSystem.resumeLoad(
-            firstRequest.id,
-            returning: [firstItem]
-        )
-        #expect(resumedFirst)
         await firstTask.value
 
         #expect(model.sessionRoot == secondRoot)
@@ -899,6 +1012,132 @@ struct FlashFileBrowserModelTests {
             ]
         )
         #expect(await fileSystem.recordedLoadRequests.map(\.directory) == [secondRoot])
+    }
+
+    @Test(.serialized, arguments: [false, true], [false, true])
+    func returningToRootDuringBindingResetsInvalidatedChildNavigation(
+        temporaryNil: Bool,
+        replaceChildWithOutsideLink: Bool
+    ) async throws {
+        let fileManager = FileManager.default
+        let container = makeRoot()
+        let root = container.appendingPathComponent("Root")
+        let child = root.appendingPathComponent("Child")
+        let otherRoot = container.appendingPathComponent("Other")
+        try fileManager.createDirectory(at: child, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: otherRoot, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: container) }
+        try Data("original".utf8).write(to: child.appendingPathComponent("original.txt"))
+        try Data("outside".utf8).write(to: otherRoot.appendingPathComponent("outside.txt"))
+
+        let barrier = FileBrowserRootBindingBarrier(directory: otherRoot)
+        defer { barrier.resume() }
+        let fileSystem = LocalFlashFileBrowserFileSystem(mutationHook: { checkpoint, directory in
+            try barrier.pauseBinding(at: checkpoint, directory: directory)
+        })
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        let sessionID = SessionID()
+        await model.synchronize(sessionID: sessionID, directory: root)
+        await model.navigate(to: child)
+        #expect(model.items.map(\.name) == ["original.txt"])
+
+        let staleTask = Task { @MainActor in
+            await model.synchronize(sessionID: sessionID, directory: otherRoot)
+        }
+        try #require(await waitUntil { barrier.isPaused })
+
+        var recoveryStarted = false
+        let recoveryTask = Task { @MainActor in
+            recoveryStarted = true
+            await model.synchronize(
+                sessionID: sessionID,
+                directory: temporaryNil ? nil : root
+            )
+        }
+        // The same-actor synchronize call runs to its binding await before
+        // this observer can run, so the repair is queued before release.
+        try #require(await waitUntil { recoveryStarted })
+        if replaceChildWithOutsideLink {
+            try fileManager.moveItem(at: child, to: root.appendingPathComponent("Old Child"))
+            try fileManager.createSymbolicLink(at: child, withDestinationURL: otherRoot)
+        }
+        barrier.resume()
+        await staleTask.value
+        await recoveryTask.value
+
+        #expect(model.sessionRoot == FlashFileBrowserPathPolicy.standardized(root))
+        #expect(model.currentDirectory == FlashFileBrowserPathPolicy.standardized(root))
+        #expect(model.items.contains { $0.name == "Child" })
+        #expect(!model.items.contains { $0.name == "outside.txt" })
+        #expect(model.errorMessage == nil)
+        #expect(!model.canGoBack)
+        #expect(!model.canGoForward)
+
+        await model.reload()
+        #expect(model.errorMessage == nil)
+        await model.createFolder(named: "After Rebind")
+        #expect(model.errorMessage == nil)
+        #expect(model.items.contains { $0.name == "After Rebind" })
+
+        if replaceChildWithOutsideLink {
+            await model.navigate(to: child)
+            #expect(model.currentDirectory == FlashFileBrowserPathPolicy.standardized(root))
+            #expect(model.errorMessage == FlashFileBrowserFileSystemError
+                .outsideWorkingDirectory.localizedDescription)
+            #expect(!model.items.contains { $0.name == "outside.txt" })
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func rootRebindingDiscardsErrorsFromAnOlderMutation(temporaryNil: Bool) async throws {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let root = makeRoot()
+        let otherRoot = makeRoot()
+        let source = makeRoot().appendingPathComponent("source.txt")
+        let item = makeItem("current.txt", in: root)
+        await fileSystem.setListing([item], for: root)
+        await fileSystem.setCopySuspended(true, for: source)
+        await fileSystem.setCopyError(.copySourceUnavailable(source.lastPathComponent), for: source)
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        let sessionID = SessionID()
+        await model.synchronize(sessionID: sessionID, directory: root)
+
+        let operation = Task { @MainActor in await model.paste([source]) }
+        defer { operation.cancel() }
+        try #require(await fileSystem.waitForMutationCount(1))
+        await fileSystem.setSuspendingBindings(true)
+        let staleTask = Task { @MainActor in
+            await model.synchronize(sessionID: sessionID, directory: otherRoot)
+        }
+        await fileSystem.waitForBindingCount(2)
+        var recoveryStarted = false
+        let recoveryTask = Task { @MainActor in
+            recoveryStarted = true
+            await model.synchronize(
+                sessionID: sessionID,
+                directory: temporaryNil ? nil : root
+            )
+        }
+        try #require(await waitUntil { recoveryStarted })
+        for count in 2...3 {
+            await fileSystem.waitForBindingCount(count)
+            let request = try #require(await fileSystem.recordedBindingRequests.last)
+            #expect(await fileSystem.resumeBinding(request.id))
+        }
+        await staleTask.value
+        await recoveryTask.value
+        let loadCount = await fileSystem.recordedLoadRequests.count
+
+        // Session, root, and current directory all match the old operation
+        // again. Only invalidating its lifetime prevents this delayed error
+        // from overwriting the successfully rebound browser.
+        await fileSystem.setCopySuspended(false, for: source)
+        await operation.value
+        #expect(model.currentDirectory == root)
+        #expect(model.items == [item])
+        #expect(model.errorMessage == nil)
+        #expect(!model.isPerformingOperation)
+        #expect(await fileSystem.recordedLoadRequests.count == loadCount)
     }
 
     @Test
@@ -1353,6 +1592,44 @@ private final class ControlledDirectoryMonitor:
     }
 }
 
+/// Holds the real filesystem actor at a root bind, retaining its production
+/// anchor invalidation behavior while making the main-actor race repeatable.
+private final class FileBrowserRootBindingBarrier: @unchecked Sendable {
+    private let directory: URL
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var paused = false
+
+    init(directory: URL) {
+        self.directory = FlashFileBrowserPathPolicy.standardized(directory)
+    }
+
+    var isPaused: Bool {
+        lock.withLock { paused }
+    }
+
+    func pauseBinding(
+        at checkpoint: LocalFlashFileBrowserFileSystem.MutationCheckpoint,
+        directory: URL
+    ) throws {
+        guard case .directoryEntryRead = checkpoint,
+              directory == self.directory else { return }
+        let shouldPause = lock.withLock {
+            guard !paused else { return false }
+            paused = true
+            return true
+        }
+        guard shouldPause else { return }
+        guard semaphore.wait(timeout: .now() + 10) == .success else {
+            throw POSIXError(.ETIMEDOUT)
+        }
+    }
+
+    func resume() {
+        semaphore.signal()
+    }
+}
+
 private actor ControlledFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
     struct BindingRequest: Equatable, Sendable {
         let id: Int
@@ -1425,6 +1702,7 @@ private actor ControlledFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
 
     private(set) var recordedBindingRequests: [BindingRequest] = []
     private(set) var recordedLoadRequests: [LoadRequest] = []
+    private(set) var cancelledLoadCount = 0
     private(set) var recordedMutations: [Mutation] = []
 
     func bindRoot(_ root: URL) async throws {
@@ -1588,7 +1866,12 @@ private actor ControlledFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
             let items = try await withCheckedThrowingContinuation { continuation in
                 pendingLoads[request.id] = continuation
             }
-            try Task.checkCancellation()
+            do {
+                try Task.checkCancellation()
+            } catch {
+                cancelledLoadCount += 1
+                throw error
+            }
             return items
         }
 

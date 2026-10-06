@@ -1,9 +1,9 @@
+import AppKit
 import XCTest
 
 /// End-to-end coverage for the FLASH controls layered over a real terminal
-/// surface. The test intentionally observes only public accessibility state:
-/// the down control is both the user-facing signal that the viewport is away
-/// from the bottom and the proof that a pin restored an earlier viewport.
+/// surface. Controls expose navigation state, while the opt-in visible-text
+/// accessibility value verifies that a tracked pin locates the original row.
 final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -12,7 +12,8 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
             """
             title = "GhosttySurfaceNavigationUITests"
             working-directory = /private/tmp
-            command = /bin/zsh -c "/usr/bin/jot 600; exec /bin/zsh -l"
+            command = /bin/sh -c "/usr/bin/jot 600; exec /bin/cat"
+            shell-integration = none
             keybind = ctrl+shift+u=scroll_page_up
             """
         )
@@ -23,6 +24,7 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
         let app = try ghosttyApplication(
             defaultsSuite: "\(Self.defaultsSuiteName).Navigation.\(UUID().uuidString)"
         )
+        app.launchEnvironment["GHOSTTY_TEST_EXPOSE_VISIBLE_VIEWPORT"] = "true"
         app.launch()
 
         let terminal = app.groups["Terminal pane"]
@@ -31,24 +33,31 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
             "A terminal surface must exist before generating scrollback"
         )
 
-        let addPin = navigationElement(
-            prefixedBy: "terminal-surface.add-pin.",
-            in: app
-        )
-        terminal.typeKey("u", modifierFlags: [.control, .shift])
-
         let scrollToBottom = navigationElement(
             prefixedBy: "terminal-surface.scroll-to-bottom.",
             in: app
         )
         XCTAssertTrue(
-            scrollToBottom.waitForExistence(timeout: 5),
-            "Leaving the bottom of scrollback must expose the down control"
+            waitUntilDisabled(scrollToBottom, timeout: 5),
+            "The down control must remain visible and disabled at the initial bottom"
+        )
+        let visibleTerminal = terminal.textViews.firstMatch
+        XCTAssertTrue(waitForVisibleText("600", in: visibleTerminal))
+
+        let addPin = navigationElement(
+            prefixedBy: "terminal-surface.add-pin.",
+            in: app
+        )
+        terminal.typeKey("u", modifierFlags: [.control, .shift])
+        XCTAssertTrue(
+            waitUntilEnabled(scrollToBottom, timeout: 5),
+            "Leaving the bottom of scrollback must enable the down control"
         )
         XCTAssertTrue(
             waitUntilEnabled(addPin, timeout: 5),
             "A viewport inside scrollback history must be pinnable"
         )
+        let savedLine = try XCTUnwrap(firstVisibleLine(in: visibleTerminal))
 
         addPin.click()
 
@@ -65,21 +74,24 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
 
         scrollToBottom.click()
         XCTAssertTrue(
-            scrollToBottom.waitForNonExistence(timeout: 5),
-            "The down control must disappear after returning to newest output"
+            waitUntilDisabled(scrollToBottom, timeout: 5),
+            "The down control must stay visible and disable after returning to newest output"
         )
+        XCTAssertTrue(waitForVisibleText("600", in: visibleTerminal))
 
         firstPin.click()
         XCTAssertTrue(
-            scrollToBottom.waitForExistence(timeout: 5),
-            "Clicking Pin 1 must restore its saved non-bottom viewport"
+            waitUntilEnabled(scrollToBottom, timeout: 5),
+            "Clicking Pin 1 must restore its saved viewport and enable the down control"
         )
+        XCTAssertTrue(waitForFirstVisibleLine(savedLine, in: visibleTerminal))
 
         scrollToBottom.click()
         XCTAssertTrue(
-            scrollToBottom.waitForNonExistence(timeout: 5),
-            "The restored viewport must still be able to return to the bottom"
+            waitUntilDisabled(scrollToBottom, timeout: 5),
+            "The restored viewport must still return to the bottom and disable the control"
         )
+        XCTAssertTrue(waitForVisibleText("600", in: visibleTerminal))
 
         firstPin.rightClick()
         let removePin = app.menuItems["Remove Pin 1"]
@@ -95,10 +107,106 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
     }
 
     @MainActor
+    func testPinAtBottomFollowsOutputAcrossAppendAndSplitResize() throws {
+        try updateConfig(
+            """
+            title = "GhosttySurfaceNavigationUITests"
+            working-directory = /private/tmp
+            command = /bin/zsh
+            """
+        )
+        let app = try ghosttyApplication(
+            defaultsSuite: "\(Self.defaultsSuiteName).TrackedPin.\(UUID().uuidString)"
+        )
+        app.launchEnvironment["GHOSTTY_TEST_EXPOSE_VISIBLE_VIEWPORT"] = "true"
+        app.launch()
+
+        let terminal = app.groups["Terminal pane"].textViews.firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        let scrollToBottom = navigationElement(prefixedBy: "terminal-surface.scroll-to-bottom.", in: app)
+        XCTAssertTrue(
+            waitUntilDisabled(scrollToBottom, timeout: 5),
+            "A surface without scrollback must expose a disabled down control"
+        )
+        runShellCommand(
+            "printf 'PIN%04d\\n' {1..160}; printf 'PIN_READY\\n'",
+            into: terminal,
+            app: app
+        )
+        XCTAssertTrue(waitForVisibleText("PIN_READY", in: terminal))
+        XCTAssertTrue(waitUntilDisabled(scrollToBottom, timeout: 5))
+        let savedLine = try XCTUnwrap(firstVisibleLine(in: terminal))
+        XCTAssertNotNil(savedLine.range(of: "^PIN[0-9]{4}$", options: .regularExpression))
+
+        let addPin = navigationElement(prefixedBy: "terminal-surface.add-pin.", in: app)
+        XCTAssertTrue(waitUntilEnabled(addPin, timeout: 5), "The current bottom viewport must be pinnable")
+        addPin.click()
+        let pin = navigationElement(prefixedBy: "terminal-surface.pin.", suffixedBy: ".1", in: app)
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+
+        runShellCommand(
+            "printf 'MORE%04d\\n' {1..220}; printf 'MORE_READY\\n'",
+            into: terminal,
+            app: app
+        )
+        XCTAssertTrue(waitForVisibleText("MORE_READY", in: terminal))
+        XCTAssertTrue(waitUntilDisabled(scrollToBottom, timeout: 5))
+        XCTAssertNotEqual(firstVisibleLine(in: terminal), savedLine)
+        pin.click()
+        XCTAssertTrue(
+            waitForFirstVisibleLine(savedLine, in: terminal),
+            "The pin must return to the saved output, not merely some earlier viewport"
+        )
+        XCTAssertTrue(waitUntilEnabled(scrollToBottom, timeout: 5))
+        scrollToBottom.click()
+        XCTAssertTrue(
+            waitForVisibleText("MORE_READY", in: terminal),
+            "The down control must return to the actual appended output"
+        )
+        XCTAssertTrue(waitUntilDisabled(scrollToBottom, timeout: 5))
+        pin.click()
+        XCTAssertTrue(waitForFirstVisibleLine(savedLine, in: terminal))
+        XCTAssertTrue(waitUntilEnabled(scrollToBottom, timeout: 5))
+
+        // A new split changes the original terminal's columns and reflows
+        // earlier command lines. The numbered pin must follow its saved row.
+        app.typeKey("d", modifierFlags: .command)
+        let leftPane = app.groups["Left pane"]
+        let rightPane = app.groups["Right pane"]
+        XCTAssertTrue(leftPane.waitForExistence(timeout: 5))
+        XCTAssertTrue(rightPane.waitForExistence(timeout: 5))
+        let leftBottom = navigationElement(prefixedBy: "terminal-surface.scroll-to-bottom.", in: leftPane)
+        let rightBottom = navigationElement(prefixedBy: "terminal-surface.scroll-to-bottom.", in: rightPane)
+        XCTAssertTrue(waitUntilDisabled(rightBottom, timeout: 5))
+        XCTAssertTrue(pin.waitForExistence(timeout: 5), "Resizing must preserve a pin whose output still exists")
+        pin.click()
+        XCTAssertTrue(
+            waitForFirstVisibleLine(savedLine, in: leftPane.textViews.firstMatch),
+            "After reflow, the pin must still locate the saved output"
+        )
+        XCTAssertTrue(waitUntilEnabled(leftBottom, timeout: 5))
+        leftBottom.click()
+        XCTAssertTrue(waitForVisibleText("MORE_READY", in: leftPane.textViews.firstMatch))
+        XCTAssertTrue(waitUntilDisabled(leftBottom, timeout: 5))
+        XCTAssertTrue(waitUntilDisabled(rightBottom, timeout: 5))
+        pin.click()
+        XCTAssertTrue(waitForFirstVisibleLine(savedLine, in: leftPane.textViews.firstMatch))
+        XCTAssertTrue(waitUntilEnabled(leftBottom, timeout: 5))
+        XCTAssertTrue(waitUntilDisabled(rightBottom, timeout: 5))
+
+        pin.rightClick()
+        let removePin = app.menuItems["Remove Pin 1"]
+        XCTAssertTrue(removePin.waitForExistence(timeout: 5))
+        removePin.click()
+        XCTAssertTrue(pin.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSplitSurfacesKeepIndependentBottomStateAcrossSidebarToggle() throws {
         let app = try ghosttyApplication(
             defaultsSuite: "\(Self.defaultsSuiteName).NavigationSplits.\(UUID().uuidString)"
         )
+        app.launchEnvironment["GHOSTTY_TEST_EXPOSE_VISIBLE_VIEWPORT"] = "true"
         app.launch()
 
         let terminal = app.groups["Terminal pane"]
@@ -109,27 +217,38 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
         let rightPane = app.groups["Right pane"]
         XCTAssertTrue(leftPane.waitForExistence(timeout: 5))
         XCTAssertTrue(rightPane.waitForExistence(timeout: 5))
-
-        rightPane.click()
-        rightPane.typeKey("u", modifierFlags: [.control, .shift])
-        XCTAssertTrue(
-            waitForNavigationElementCount(
-                prefixedBy: "terminal-surface.scroll-to-bottom.",
-                count: 1,
-                in: app
-            )
-        )
-
-        leftPane.click()
-        leftPane.typeKey("u", modifierFlags: [.control, .shift])
+        let leftBottom = navigationElement(prefixedBy: "terminal-surface.scroll-to-bottom.", in: leftPane)
+        let rightBottom = navigationElement(prefixedBy: "terminal-surface.scroll-to-bottom.", in: rightPane)
+        XCTAssertTrue(waitForVisibleText("600", in: leftPane.textViews.firstMatch))
+        XCTAssertTrue(waitForVisibleText("600", in: rightPane.textViews.firstMatch))
+        XCTAssertTrue(waitUntilDisabled(leftBottom, timeout: 5))
+        XCTAssertTrue(waitUntilDisabled(rightBottom, timeout: 5))
         XCTAssertTrue(
             waitForNavigationElementCount(
                 prefixedBy: "terminal-surface.scroll-to-bottom.",
                 count: 2,
                 in: app
             ),
-            "Each split must expose its own non-bottom control"
+            "Every split must keep a down control at the bottom"
         )
+
+        rightPane.click()
+        rightPane.typeKey("u", modifierFlags: [.control, .shift])
+        XCTAssertTrue(
+            waitUntilEnabled(rightBottom, timeout: 5),
+            "Scrolling the right split must enable only its own down control"
+        )
+        XCTAssertTrue(waitUntilDisabled(leftBottom, timeout: 5))
+        let rightSavedLine = try XCTUnwrap(firstVisibleLine(in: rightPane.textViews.firstMatch))
+
+        leftPane.click()
+        leftPane.typeKey("u", modifierFlags: [.control, .shift])
+        XCTAssertTrue(
+            waitUntilEnabled(leftBottom, timeout: 5),
+            "Scrolling the left split must enable its own down control"
+        )
+        XCTAssertTrue(waitUntilEnabled(rightBottom, timeout: 5))
+        let leftSavedLine = try XCTUnwrap(firstVisibleLine(in: leftPane.textViews.firstMatch))
         let originalIdentifiers = Set(
             navigationElements(
                 prefixedBy: "terminal-surface.scroll-to-bottom.",
@@ -137,6 +256,8 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
             ).allElementsBoundByIndex.map(\.identifier)
         )
         XCTAssertEqual(originalIdentifiers.count, 2)
+        XCTAssertTrue(leftPane.frame.contains(leftBottom.frame))
+        XCTAssertTrue(rightPane.frame.contains(rightBottom.frame))
 
         let fileBrowserToggle = app.buttons["terminal-file-sidebar.toggle"]
         XCTAssertTrue(fileBrowserToggle.waitForExistence(timeout: 5))
@@ -144,6 +265,10 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
         XCTAssertTrue(
             app.groups["terminal-file-sidebar"].waitForNonExistence(timeout: 5)
         )
+        XCTAssertTrue(waitUntilEnabled(leftBottom, timeout: 5))
+        XCTAssertTrue(waitUntilEnabled(rightBottom, timeout: 5))
+        XCTAssertTrue(leftPane.frame.contains(leftBottom.frame))
+        XCTAssertTrue(rightPane.frame.contains(rightBottom.frame))
         fileBrowserToggle.click()
         XCTAssertTrue(
             app.groups["terminal-file-sidebar"].waitForExistence(timeout: 5)
@@ -165,36 +290,95 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
             originalIdentifiers,
             "Sidebar reconstruction must retain each split's navigation model"
         )
+        XCTAssertTrue(waitUntilEnabled(leftBottom, timeout: 5))
+        XCTAssertTrue(waitUntilEnabled(rightBottom, timeout: 5))
+        XCTAssertTrue(leftPane.frame.contains(leftBottom.frame))
+        XCTAssertTrue(rightPane.frame.contains(rightBottom.frame))
+        XCTAssertTrue(waitForFirstVisibleLine(leftSavedLine, in: leftPane.textViews.firstMatch))
+        XCTAssertTrue(waitForFirstVisibleLine(rightSavedLine, in: rightPane.textViews.firstMatch))
 
-        let orderedIdentifiers = originalIdentifiers.sorted()
-        app.descendants(matching: .any)[orderedIdentifiers[0]].click()
+        leftBottom.click()
         XCTAssertTrue(
-            waitForNavigationElementCount(
-                prefixedBy: "terminal-surface.scroll-to-bottom.",
-                count: 1,
-                in: app
-            )
+            waitUntilDisabled(leftBottom, timeout: 5),
+            "Returning the left split to bottom must disable its control"
         )
         XCTAssertTrue(
-            app.descendants(matching: .any)[orderedIdentifiers[1]].exists,
+            waitUntilEnabled(rightBottom, timeout: 5),
             "Returning one split to bottom must not change the other split"
         )
+        XCTAssertTrue(waitForVisibleText("600", in: leftPane.textViews.firstMatch))
+        XCTAssertTrue(waitForFirstVisibleLine(rightSavedLine, in: rightPane.textViews.firstMatch))
 
-        app.descendants(matching: .any)[orderedIdentifiers[1]].click()
+        rightBottom.click()
+        XCTAssertTrue(waitUntilDisabled(leftBottom, timeout: 5))
+        XCTAssertTrue(waitUntilDisabled(rightBottom, timeout: 5))
+        XCTAssertTrue(waitForVisibleText("600", in: rightPane.textViews.firstMatch))
         XCTAssertTrue(
             waitForNavigationElementCount(
                 prefixedBy: "terminal-surface.scroll-to-bottom.",
-                count: 0,
+                count: 2,
                 in: app
-            )
+            ),
+            "Both controls must remain visible after both splits return to bottom"
         )
+    }
+
+    @MainActor
+    private func runShellCommand(_ command: String, into terminal: XCUIElement, app: XCUIApplication) {
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
+        terminal.click()
+        let pasteboard = NSPasteboard.general
+        let originalItems = pasteboard.pasteboardItems?.map { item in
+            item.types.compactMap { type in
+                item.data(forType: type).map { (type, $0) }
+            }
+        }
+        defer {
+            pasteboard.clearContents()
+            if let originalItems {
+                pasteboard.writeObjects(originalItems.map { values in
+                    let item = NSPasteboardItem()
+                    for (type, data) in values { item.setData(data, forType: type) }
+                    return item
+                })
+            }
+        }
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString(command, forType: .string))
+        terminal.typeKey("v", modifierFlags: .command)
+        terminal.typeKey(.return, modifierFlags: [])
+    }
+
+    @MainActor
+    private func firstVisibleLine(in terminal: XCUIElement) -> String? {
+        (terminal.value as? String)?.components(separatedBy: .newlines).first
+    }
+
+    @MainActor
+    private func waitForVisibleText(_ text: String, in terminal: XCUIElement) -> Bool {
+        let predicate = NSPredicate { _, _ in
+            (terminal.value as? String)?.components(separatedBy: .newlines).contains(text) == true
+        }
+        return XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: predicate, object: terminal)],
+            timeout: 10
+        ) == .completed
+    }
+
+    @MainActor
+    private func waitForFirstVisibleLine(_ line: String, in terminal: XCUIElement) -> Bool {
+        let predicate = NSPredicate { _, _ in self.firstVisibleLine(in: terminal) == line }
+        return XCTWaiter.wait(
+            for: [XCTNSPredicateExpectation(predicate: predicate, object: terminal)],
+            timeout: 10
+        ) == .completed
     }
 
     @MainActor
     private func navigationElement(
         prefixedBy prefix: String,
         suffixedBy suffix: String? = nil,
-        in app: XCUIApplication
+        in root: XCUIElement
     ) -> XCUIElement {
         let predicate: NSPredicate
         if let suffix {
@@ -210,7 +394,7 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
             )
         }
 
-        return app.descendants(matching: .any)
+        return root.descendants(matching: .any)
             .matching(predicate)
             .firstMatch
     }
@@ -250,6 +434,21 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
     ) -> Bool {
         let expectation = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == true AND enabled == true"),
+            object: element
+        )
+        return XCTWaiter.wait(
+            for: [expectation],
+            timeout: timeout
+        ) == .completed
+    }
+
+    @MainActor
+    private func waitUntilDisabled(
+        _ element: XCUIElement,
+        timeout: TimeInterval
+    ) -> Bool {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == true AND enabled == false"),
             object: element
         )
         return XCTWaiter.wait(

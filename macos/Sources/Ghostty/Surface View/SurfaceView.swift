@@ -114,6 +114,8 @@ extension Ghostty {
                 if surfaceView.healthy && surfaceView.error == nil {
                     FlashSurfaceNavigationOverlay(surfaceView: surfaceView)
                         .id(surfaceView.id)
+                    FlashClipboardFeedbackOverlay(surfaceView: surfaceView)
+                        .id(surfaceView.id)
                 }
 
                 // If we have secure input enabled and we're the focused surface and window

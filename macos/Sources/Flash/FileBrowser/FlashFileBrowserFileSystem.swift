@@ -92,6 +92,7 @@ actor LocalFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
         showingHiddenFiles: Bool,
         allowedRoot: URL
     ) throws -> [FlashFileBrowserItem] {
+        try Task.checkCancellation()
         let validated = try openValidatedDirectory(
             directory,
             allowedRoot: allowedRoot

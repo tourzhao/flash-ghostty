@@ -10,16 +10,19 @@ struct FlashGhosttyDefaultConfigTests {
         #expect(config.errors.isEmpty)
         #expect(try enumValue("copy-on-select", in: config) == "clipboard")
         #expect(try enumValue("middle-click-action", in: config) == "clipboard-paste")
+        #expect(try enumValue("right-click-action", in: config) == "copy")
     }
 
     @Test func explicitClipboardPreferencesOverrideProductDefaults() throws {
         let config = try TemporaryConfig("""
         copy-on-select = false
         middle-click-action = ignore
+        right-click-action = context-menu
         """)
         #expect(config.errors.isEmpty)
         #expect(try enumValue("copy-on-select", in: config) == "none")
         #expect(try enumValue("middle-click-action", in: config) == "ignore")
+        #expect(try enumValue("right-click-action", in: config) == "context-menu")
     }
 
     @Test func preservesLegacyMacOSClipboardPreferences() throws {

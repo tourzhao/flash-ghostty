@@ -7,17 +7,20 @@ import GhosttyKit
 /// This narrow wrapper also keeps the AppKit view (and therefore libghostty's
 /// unretained userdata) alive until the read is handed back to the main actor.
 private final class TerminalSessionVisibleContentsSource: @unchecked Sendable {
+    private static let analysisCache = SessionVisibleContentsAnalysisCache()
     private let owner: Ghostty.SurfaceView
+    private let surfaceID: UUID
     private let value: CachedValue<String>
 
     init(_ owner: Ghostty.SurfaceView) {
         self.owner = owner
+        self.surfaceID = owner.id
         self.value = owner.cachedActiveScreenContents
     }
 
-    func read() -> String {
+    func analyze(tool: TerminalSessionTool) -> TerminalSessionVisibleContentsAnalysis {
         withExtendedLifetime(owner) {
-            value.get()
+            Self.analysisCache.analyze(surfaceID: surfaceID, tool: tool, contents: value.get())
         }
     }
 }
@@ -111,6 +114,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         qos: .utility,
         attributes: .concurrent
     )
+    private static let sharedProcessLookup = SessionProcessLookupCoalescer(lookup: startProcessLookup)
     /// Renderer-backed active-screen reads and their string scans are deliberately
     /// serialized away from the main actor. Serializing also prevents one
     /// scheduler tick from making every session contend for renderer locks at
@@ -137,6 +141,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     private var acceptedProcessID: Int32?
     private var pendingProcessActivity: SessionPendingProcessActivity?
     private let lookupProcess: ProcessLookup
+    private let capturesInstructions: Bool
     private let now: () -> TimeInterval
     private var claudeVisibleContentsAnalysis: TerminalSessionVisibleContentsAnalysis?
     private var lastClaudeVisibleContentsRefreshUptime: TimeInterval?
@@ -151,9 +156,13 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
 
     init(
         processLookup: ProcessLookup? = nil,
+        capturesInstructions: Bool = true,
         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
-        self.lookupProcess = processLookup ?? Self.startProcessLookup
+        self.lookupProcess = processLookup ?? { processID, completion in
+            Self.sharedProcessLookup.request(processID, completion: completion)
+        }
+        self.capturesInstructions = capturesInstructions
         self.now = now
     }
 
@@ -663,10 +672,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             if ticket.isCancelled {
                 analysis = nil
             } else {
-                let candidate = TerminalSessionVisibleContentsAnalyzer.analyze(
-                    tool: .claudeCode,
-                    visibleContents: source.read()
-                )
+                let candidate = source.analyze(tool: .claudeCode)
                 analysis = ticket.isCancelled ? nil : candidate
             }
 
@@ -742,7 +748,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     }
 
     private func captureLastInstruction() {
-        guard !awaitsProcessIdentity else { return }
+        guard capturesInstructions, !awaitsProcessIdentity else { return }
         let detectedTool = TerminalSessionTool.detect(
             fromDynamicTitle: dynamicTitle,
             foregroundProcessName: foregroundProcessName
@@ -850,10 +856,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             if ticket.isCancelled {
                 analysis = nil
             } else {
-                let candidate = TerminalSessionVisibleContentsAnalyzer.analyze(
-                    tool: .codex,
-                    visibleContents: source.read()
-                )
+                let candidate = source.analyze(tool: .codex)
                 analysis = ticket.isCancelled ? nil : candidate
             }
 
@@ -903,6 +906,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     }
 
     private func scheduleLastInstructionCapture() {
+        guard capturesInstructions else { return }
         instructionCaptureGeneration &+= 1
         deferredInstructionCapture.reset()
         let generation = instructionCaptureGeneration

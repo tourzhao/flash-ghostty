@@ -35,7 +35,8 @@ extension FlashFileBrowserSidebar {
             let projectedSnapshot = await presentation.presentRevealedItem(
                 target.id,
                 items: model.items,
-                directory: model.currentDirectory
+                directory: model.currentDirectory,
+                sourceRevision: model.itemsRevision
             )
             guard !Task.isCancelled,
                   sessionState.revealRequest?.id == request.id else { return }

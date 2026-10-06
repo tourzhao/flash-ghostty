@@ -197,17 +197,28 @@ jobs:
       - name: Run critical FLASH UI tests
         id: macos_ui
         run: |
+          # Build one isolated runner and host, then reuse their DerivedData.
+          # Do not relocate the generated xctestrun: __TESTROOT__ is its parent.
+          macos/build.nu \
+            --configuration Debug \
+            --locked-packages \
+            --include-ui-tests \
+            --action build-for-testing
+          mkdir -p macos/build/UITestResults
           for suite in \
             GhosttySessionSidebarUITests \
             GhosttyFileBrowserUITests \
+            GhosttyClipboardUITests \
             GhosttySurfaceNavigationUITests \
+            GhosttyWindowLifecycleUITests \
             GhosttySessionRestorationUITests; do
             macos/build.nu \
               --configuration Debug \
               --locked-packages \
               --include-ui-tests \
               --only-testing "GhosttyUITests/$suite" \
-              --action test
+              --result-bundle-path "macos/build/UITestResults/$suite.xcresult" \
+              --action test-without-building
           done
 
       - name: Upload critical FLASH UI test diagnostics
@@ -215,7 +226,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: flash-macos-ui-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
-          path: macos/build/DerivedData/Logs/Test/*.xcresult
+          path: |
+            macos/build/UITestResults/*.xcresult
+            macos/build/DerivedData/Logs/Test/*.xcresult
           if-no-files-found: warn
           retention-days: 7
 

@@ -9,26 +9,30 @@ def main [
     --action: string = "build"         # xcodebuild action (build, test, clean, etc.)
     --include-ui-tests                  # Opt in to permission-sensitive UI regression tests
     --only-testing: string = ""        # Restrict tests to an XCTest target, class, or method
+    --result-bundle-path: string = ""  # Optional destination for this invocation's xcresult
     --xcconfig: string = ""             # Optional Xcode configuration overlay
     --architectures: string = ""        # Optional space-separated Xcode ARCHS override
     --build-dir: string = ""             # Optional Xcode products directory (defaults to macos/build)
     --locked-packages                    # Require versions from the checked-in Package.resolved
 ] {
+    let runs_tests = $action in ["test" "test-without-building"]
+    let prepares_tests = $action == "build-for-testing"
+
     if $include_ui_tests and $configuration != "Debug" {
         error make {
             msg: "--include-ui-tests is restricted to Debug so Release defaults remain untouched"
         }
     }
 
-    if $include_ui_tests and $action != "test" {
+    if $include_ui_tests and not ($runs_tests or $prepares_tests) {
         error make {
-            msg: "--include-ui-tests is only valid with --action test"
+            msg: "--include-ui-tests requires test, build-for-testing, or test-without-building"
         }
     }
 
-    if not ($only_testing | is-empty) and $action != "test" {
+    if not ($only_testing | is-empty) and not $runs_tests {
         error make {
-            msg: "--only-testing is only valid with --action test"
+            msg: "--only-testing requires test or test-without-building"
         }
     }
 
@@ -48,7 +52,7 @@ def main [
 
     # Skip UI tests for CLI-based invocations because it requires
     # special permissions.
-    let skip_testing = if $action == "test" and not $include_ui_tests {
+    let skip_testing = if $runs_tests and not $include_ui_tests {
         [-skip-testing GhosttyUITests]
     } else {
         []
@@ -57,6 +61,12 @@ def main [
     # UI test runners do not reliably inherit the parent shell environment.
     # A compile-time condition makes the opt-in observable inside the isolated
     # XCTest process and prevents a misleading "0 tests" success.
+    let configured_ui_test_run_id = $env.FLASH_GHOSTTY_UI_TEST_RUN_ID? | default ""
+    if $include_ui_tests and ($prepares_tests or $action == "test-without-building") and ($configured_ui_test_run_id | is-empty) {
+        error make {
+            msg: "Set FLASH_GHOSTTY_UI_TEST_RUN_ID once and reuse it for build-for-testing and test-without-building"
+        }
+    }
     let ui_test_run_id = (
         $env.FLASH_GHOSTTY_UI_TEST_RUN_ID?
         # PIDs are recycled, while AppKit Saved Application State outlives the
@@ -85,6 +95,20 @@ def main [
         []
     } else {
         [-only-testing $only_testing]
+    }
+
+    # UI tests share the desktop, keyboard, and pasteboard. Parallel workers
+    # interfere even when each test uses an isolated application defaults suite.
+    let parallel_testing_args = if $include_ui_tests and $runs_tests {
+        [-parallel-testing-enabled NO]
+    } else {
+        []
+    }
+
+    let result_bundle_args = if ($result_bundle_path | is-empty) {
+        []
+    } else {
+        [-resultBundlePath ($result_bundle_path | path expand)]
     }
 
     let xcconfig_args = if ($xcconfig | is-empty) {
@@ -154,5 +178,7 @@ def main [
         ...$ui_test_settings
         ...$skip_testing
         ...$only_testing_args
+        ...$parallel_testing_args
+        ...$result_bundle_args
         $action)
 }

@@ -121,7 +121,7 @@ final class SessionAttentionCoordinator {
 
     private func makeSource(for id: UUID) -> TerminalSessionMetadataMonitor? {
         guard let surface = surfaces[id]?.value else { return nil }
-        let monitor = TerminalSessionMetadataMonitor()
+        let monitor = TerminalSessionMetadataMonitor(capturesInstructions: false)
         monitor.updateRefreshContext(
             sidebarIsVisible: false,
             sessionIsSelected: false,

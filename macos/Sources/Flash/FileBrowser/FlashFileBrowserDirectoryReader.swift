@@ -7,8 +7,16 @@ enum FlashFileBrowserDirectoryReader {
     static func items(
         in descriptor: Int32,
         directoryURL: URL,
-        showingHiddenFiles: Bool
+        showingHiddenFiles: Bool,
+        metadataReader: (String, Int32, Bool) -> stat? = { name, descriptor, followsLink in
+            FlashFileBrowserDescriptorIO.entryMetadata(
+                named: name,
+                in: descriptor,
+                followingSymbolicLinks: followsLink
+            )
+        }
     ) throws -> [FlashFileBrowserItem] {
+        try Task.checkCancellation()
         var items: [FlashFileBrowserItem] = []
         var inspectedEntryCount = 0
         let standardizedDirectoryURL = directoryURL.standardizedFileURL
@@ -18,10 +26,11 @@ enum FlashFileBrowserDirectoryReader {
                 throw CancellationError()
             }
 
-            guard let metadata = FlashFileBrowserDescriptorIO.entryMetadata(
-                named: name,
-                in: descriptor
-            ) else {
+            // A literal dot name is hidden regardless of its metadata. Keep
+            // the cancellation check above so dot-heavy scans remain bounded.
+            guard showingHiddenFiles || !name.hasPrefix(".") else { return }
+
+            guard let metadata = metadataReader(name, descriptor, false) else {
                 return
             }
 
@@ -33,11 +42,7 @@ enum FlashFileBrowserDirectoryReader {
             let isSymbolicLink = entryType == S_IFLNK
             let isDirectory: Bool
             if isSymbolicLink,
-               let targetMetadata = FlashFileBrowserDescriptorIO.entryMetadata(
-                   named: name,
-                   in: descriptor,
-                   followingSymbolicLinks: true
-               ) {
+               let targetMetadata = metadataReader(name, descriptor, true) {
                 isDirectory = targetMetadata.st_mode & S_IFMT == S_IFDIR
             } else {
                 isDirectory = entryType == S_IFDIR

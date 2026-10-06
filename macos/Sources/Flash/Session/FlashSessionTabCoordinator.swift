@@ -1,6 +1,86 @@
 import Cocoa
 import Combine
 
+@MainActor
+protocol FlashNativeTabGroupObservationSubscriber: AnyObject {
+    func refreshNativeTabGroupObservation() -> NSWindowTabGroup?
+    func reconcileNativeTabGroup(_ tabGroup: NSWindowTabGroup?)
+}
+
+/// Native tabs share one KVO boundary. Subscribers and the registry are weak;
+/// each live controller keeps its current observation alive until it rebinds.
+@MainActor
+final class FlashNativeTabGroupObservation {
+    private static let observations = NSMapTable<NSWindowTabGroup, FlashNativeTabGroupObservation>(
+        keyOptions: .weakMemory,
+        valueOptions: .weakMemory
+    )
+
+    private let subscribers = NSHashTable<AnyObject>.weakObjects()
+    private var windowsObservation: NSKeyValueObservation?
+    private var selectedWindowObservation: NSKeyValueObservation?
+    private var isHandlingChange = false
+    private var pendingChange: DispatchWorkItem?
+
+    static func shared(for tabGroup: NSWindowTabGroup) -> FlashNativeTabGroupObservation {
+        if let observation = observations.object(forKey: tabGroup) {
+            return observation
+        }
+        let observation = FlashNativeTabGroupObservation(tabGroup: tabGroup)
+        observations.setObject(observation, forKey: tabGroup)
+        return observation
+    }
+
+    private init(tabGroup: NSWindowTabGroup) {
+        windowsObservation = tabGroup.observe(\.windows, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.nativeGroupDidChange() }
+        }
+        selectedWindowObservation = tabGroup.observe(\.selectedWindow, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.nativeGroupDidChange() }
+        }
+    }
+
+    func subscribe(_ subscriber: any FlashNativeTabGroupObservationSubscriber) {
+        subscribers.add(subscriber)
+    }
+
+    func unsubscribe(_ subscriber: any FlashNativeTabGroupObservationSubscriber) {
+        subscribers.remove(subscriber)
+    }
+
+    /// Refresh every binding before reconciliation, since a native detach can
+    /// put subscribers into different groups. Each resulting group is sampled
+    /// once, retaining the coordinator's complete-state and partition guards.
+    func nativeGroupDidChange() {
+        guard !isHandlingChange else {
+            // Chrome changes can synchronously produce another KVO event.
+            // Retry the final state once after the current callback unwinds.
+            guard pendingChange == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                pendingChange = nil
+                nativeGroupDidChange()
+            }
+            pendingChange = work
+            DispatchQueue.main.async(execute: work)
+            return
+        }
+        isHandlingChange = true
+        defer { isHandlingChange = false }
+
+        var seenGroups = Set<ObjectIdentifier>()
+        var reconciliations: [(any FlashNativeTabGroupObservationSubscriber, NSWindowTabGroup?)] = []
+        for case let subscriber as any FlashNativeTabGroupObservationSubscriber in subscribers.allObjects {
+            let tabGroup = subscriber.refreshNativeTabGroupObservation()
+            if let tabGroup, !seenGroups.insert(ObjectIdentifier(tabGroup)).inserted { continue }
+            reconciliations.append((subscriber, tabGroup))
+        }
+        for (subscriber, tabGroup) in reconciliations {
+            subscriber.reconcileNativeTabGroup(tabGroup)
+        }
+    }
+}
+
 /// Resolves one complete native-group sample independently of controller
 /// iteration order: the selected session owns shared presentation state.
 /// Candidate history across incremental AppKit group assembly is a separate
@@ -34,7 +114,7 @@ enum SessionWorkspacePresentationMergePolicy {
 /// the single composition point for sidebar visibility, workspace adoption,
 /// native-tab reconciliation, KVO, focus policy, and sidebar actions.
 @MainActor
-final class FlashSessionTabCoordinator {
+final class FlashSessionTabCoordinator: FlashNativeTabGroupObservationSubscriber {
     typealias SessionID = SessionWorkspace.SessionID
 
     private weak var owner: TerminalController?
@@ -48,8 +128,7 @@ final class FlashSessionTabCoordinator {
     private(set) var isClosing = false
 
     private weak var observedTabGroup: NSWindowTabGroup?
-    private var windowsObservation: NSKeyValueObservation?
-    private var selectedWindowObservation: NSKeyValueObservation?
+    private var tabGroupObservation: FlashNativeTabGroupObservation?
     private var workspaceObservation: AnyCancellable?
     private var adapterObservation: AnyCancellable?
     private var lastSidebarVisibility: Bool?
@@ -225,8 +304,12 @@ final class FlashSessionTabCoordinator {
               }) else { return false }
 
         let nativeSessionIDs = controllers.map(\.sessionID)
-        let participatingSessionIDs = Set(controllers.flatMap {
-            $0.sessionWorkspace.orderedSessionIDs
+        var seenAdapters = Set<ObjectIdentifier>()
+        let uniqueAdapters = controllers.map(\.sessionTabGroupAdapter).filter {
+            seenAdapters.insert(ObjectIdentifier($0)).inserted
+        }
+        let participatingSessionIDs = Set(uniqueAdapters.flatMap {
+            $0.workspace.orderedSessionIDs
         })
         guard Set(nativeSessionIDs).count == nativeSessionIDs.count,
               Set(nativeSessionIDs) == participatingSessionIDs,
@@ -236,12 +319,6 @@ final class FlashSessionTabCoordinator {
               nativeSessionIDs.contains(selectedSessionID) else {
             return false
         }
-
-        let adapters = controllers.map(\.sessionTabGroupAdapter)
-        let uniqueAdapters = Dictionary(
-            grouping: adapters,
-            by: ObjectIdentifier.init
-        ).compactMap(\.value.first)
 
         if uniqueAdapters.count == 1,
            let adapter = uniqueAdapters.first,
@@ -627,14 +704,15 @@ final class FlashSessionTabCoordinator {
         switch strategy {
         case .selectNativeTab:
             guard let tabGroup, let targetCoordinator else { return false }
-            return targetCoordinator.adapter.selectSession(
+            return targetCoordinator.adapter.presentSession(
                 targetCoordinator.sessionID,
                 in: tabGroup
             )
         case .orderWindow:
-            targetWindow.makeKeyAndOrderFront(nil)
+            NativeTabGroupAdapter.presentStandaloneWindow(targetWindow)
             return true
         case .reject:
+            NativeTabGroupAdapter.cancelPendingPresentations()
             return false
         }
     }
@@ -697,35 +775,33 @@ final class FlashSessionTabCoordinator {
     }
 
     private func updateObservation() {
-        guard usesSidebar, !isClosing, let window = owner?.window else { return }
+        let currentTabGroup = refreshNativeTabGroupObservation()
+        reconcileNativeTabGroup(currentTabGroup)
+    }
+
+    func refreshNativeTabGroupObservation() -> NSWindowTabGroup? {
+        guard usesSidebar, !isClosing, let window = owner?.window else { return nil }
         let currentTabGroup = resolvedTabGroup(for: window)
         bindObservation(to: currentTabGroup)
-        reconcile(currentTabGroup, fallbackWindow: window)
+        return currentTabGroup
+    }
+
+    func reconcileNativeTabGroup(_ tabGroup: NSWindowTabGroup?) {
+        guard usesSidebar, !isClosing, let window = owner?.window else { return }
+        reconcile(tabGroup, fallbackWindow: window)
     }
 
     func bindObservation(to tabGroup: NSWindowTabGroup?) {
-        let observationsValid = tabGroup == nil ||
-            (windowsObservation != nil && selectedWindowObservation != nil)
+        let observationsValid = tabGroup == nil || tabGroupObservation != nil
         guard observedTabGroup !== tabGroup || !observationsValid else { return }
 
-        windowsObservation?.invalidate()
-        windowsObservation = nil
-        selectedWindowObservation?.invalidate()
-        selectedWindowObservation = nil
+        tabGroupObservation?.unsubscribe(self)
+        tabGroupObservation = nil
         observedTabGroup = tabGroup
-
-        windowsObservation = tabGroup?.observe(\.windows, options: [.new]) { [weak self] _, _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.isClosing else { return }
-                self.updateObservation()
-            }
-        }
-
-        selectedWindowObservation = tabGroup?.observe(\.selectedWindow, options: [.new]) { [weak self] _, _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.isClosing else { return }
-                self.updateObservation()
-            }
+        if let tabGroup {
+            let observation = FlashNativeTabGroupObservation.shared(for: tabGroup)
+            observation.subscribe(self)
+            tabGroupObservation = observation
         }
     }
 
@@ -772,10 +848,8 @@ final class FlashSessionTabCoordinator {
         workspaceObservation = nil
         adapterObservation?.cancel()
         adapterObservation = nil
-        windowsObservation?.invalidate()
-        windowsObservation = nil
-        selectedWindowObservation?.invalidate()
-        selectedWindowObservation = nil
+        tabGroupObservation?.unsubscribe(self)
+        tabGroupObservation = nil
         observedTabGroup = nil
         adapter.cancelPendingPartitionReconciliation()
         if usesSidebar, let window {

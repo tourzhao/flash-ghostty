@@ -31,7 +31,7 @@ struct SessionAttentionTrackerTests {
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false },
-            countDidChange: { counts.append($0) }, automaticallySchedule: false
+            countDidChange: { counts.append($0) }, automaticallySchedule: false, coalescesUpdates: false
         )
         tracker.reconcile(owners: [id: UUID()])
         source.send(.paused)
@@ -50,7 +50,7 @@ struct SessionAttentionTrackerTests {
         let source = Source()
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false },
-            countDidChange: { _ in }, automaticallySchedule: false
+            countDidChange: { _ in }, automaticallySchedule: false, coalescesUpdates: false
         )
         tracker.reconcile(owners: [id: session])
         source.send(.paused)
@@ -72,7 +72,7 @@ struct SessionAttentionTrackerTests {
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false },
             countDidChange: { counts.append($0) }, summariesDidChange: { summaries.append($0) },
-            now: { now }, automaticallySchedule: false
+            now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: session])
@@ -118,7 +118,7 @@ struct SessionAttentionTrackerTests {
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false },
             countDidChange: { counts.append($0) }, summariesDidChange: { summaries.append($0) },
-            automaticallySchedule: false
+            automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: originalSession])
@@ -149,7 +149,7 @@ struct SessionAttentionTrackerTests {
                 summaries.append(value)
                 if !value.isEmpty { tracker?.stop() }
             },
-            automaticallySchedule: false
+            automaticallySchedule: false, coalescesUpdates: false
         )
         defer {
             tracker?.stop()
@@ -176,7 +176,7 @@ struct SessionAttentionTrackerTests {
         var summaries: [[UUID: SessionAttentionSummary]] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false }, countDidChange: { _ in },
-            summariesDidChange: { summaries.append($0) }, automaticallySchedule: false
+            summariesDidChange: { summaries.append($0) }, automaticallySchedule: false, coalescesUpdates: false
         )
         tracker.reconcile(owners: [id: session])
         source.send(.paused)
@@ -206,7 +206,7 @@ struct SessionAttentionTrackerTests {
         let tracker = SessionAttentionTracker(
             makeSource: { $0 == completionID ? completion : approval },
             isViewed: { $0 == viewed }, countDidChange: { counts.append($0) },
-            summariesDidChange: { summaries.append($0) }, now: { now }, automaticallySchedule: false
+            summariesDidChange: { summaries.append($0) }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [completionID: session, approvalID: session])
@@ -244,7 +244,7 @@ struct SessionAttentionTrackerTests {
         var current = first
         let tracker = SessionAttentionTracker(
             makeSource: { _ in current }, isViewed: { _ in false },
-            countDidChange: { _ in }, automaticallySchedule: false
+            countDidChange: { _ in }, automaticallySchedule: false, coalescesUpdates: false
         )
         tracker.reconcile(owners: [id: UUID()])
         first.send(.paused)
@@ -266,7 +266,7 @@ struct SessionAttentionTrackerTests {
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in viewed },
-            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false
+            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         tracker.reconcile(owners: [id: UUID()])
         source.send(.active)
@@ -297,7 +297,7 @@ struct SessionAttentionTrackerTests {
         let tracker = SessionAttentionTracker(
             makeSource: { $0 == firstID ? first : second },
             isViewed: { $0 == viewed }, countDidChange: { counts.append($0) },
-            now: { now }, automaticallySchedule: false
+            now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         tracker.reconcile(owners: [firstID: session, secondID: session])
         first.send(.active)
@@ -329,7 +329,7 @@ struct SessionAttentionTrackerTests {
         let tracker = SessionAttentionTracker(
             makeSource: { $0 == firstID ? first : second },
             isViewed: { $0 == viewed }, countDidChange: { counts.append($0) },
-            now: { now }, automaticallySchedule: false
+            now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [firstID: UUID(), secondID: UUID()])
@@ -381,7 +381,7 @@ struct SessionAttentionTrackerTests {
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in viewed },
-            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false
+            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])
@@ -418,7 +418,7 @@ struct SessionAttentionTrackerTests {
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false },
-            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false
+            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])
@@ -442,7 +442,7 @@ struct SessionAttentionTrackerTests {
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in viewed },
-            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false
+            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])
@@ -461,7 +461,7 @@ struct SessionAttentionTrackerTests {
         var viewed = true
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in viewed },
-            countDidChange: { _ in }, now: { now }, automaticallySchedule: false
+            countDidChange: { _ in }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])
@@ -485,7 +485,7 @@ struct SessionAttentionTrackerTests {
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in viewed },
-            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false
+            countDidChange: { counts.append($0) }, now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])
@@ -516,7 +516,7 @@ struct SessionAttentionTrackerTests {
         let tracker = SessionAttentionTracker(
             makeSource: { $0 == firstID ? first : second },
             isViewed: { $0 == viewed }, countDidChange: { counts.append($0) },
-            now: { now }, automaticallySchedule: false
+            now: { now }, automaticallySchedule: false, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [firstID: UUID(), secondID: UUID()])
@@ -529,13 +529,116 @@ struct SessionAttentionTrackerTests {
         #expect(tracker.count == 0)
     }
 
+    @Test func sourceEventsCheckOnlyTheirPaneBeforeAnyDeadlineMatures() {
+        let ids = (0..<100).map { _ in UUID() }
+        let sources = Dictionary(uniqueKeysWithValues: ids.map { ($0, Source()) })
+        var checked: [UUID] = []
+        let tracker = SessionAttentionTracker(
+            makeSource: { sources[$0] },
+            isViewed: { checked.append($0); return false },
+            countDidChange: { _ in }, automaticallySchedule: false, coalescesUpdates: false
+        )
+        defer { tracker.stop() }
+        tracker.reconcile(owners: Dictionary(uniqueKeysWithValues: ids.map { ($0, UUID()) }))
+        checked.removeAll()
+
+        sources[ids[0]]?.send(.active)
+        sources[ids[0]]?.send(.paused)
+
+        #expect(checked == [ids[0], ids[0]])
+        #expect(tracker.count == 1)
+        tracker.refreshVisibility()
+        #expect(checked.count == 102)
+    }
+
+    @Test func oneRunLoopPublicationPreservesAllShortRoundEvents() async {
+        let firstID = UUID()
+        let secondID = UUID()
+        let first = Source()
+        let second = Source()
+        var now: TimeInterval = 0
+        var summaries: [[UUID: SessionAttentionSummary]] = []
+        var counts: [Int] = []
+        let tracker = SessionAttentionTracker(
+            makeSource: { $0 == firstID ? first : second }, isViewed: { _ in false },
+            countDidChange: { counts.append($0) }, summariesDidChange: { summaries.append($0) },
+            now: { now }, automaticallySchedule: false
+        )
+        defer { tracker.stop() }
+        tracker.reconcile(owners: [firstID: firstID, secondID: secondID])
+
+        first.send(.paused)
+        second.send(.paused)
+        first.send(.active)
+        first.send(.completed)
+        #expect(tracker.count == 1)
+        #expect(summaries.isEmpty)
+        await nextMainQueueTurn()
+
+        #expect(summaries == [[secondID: .init(needsInput: true)]])
+        #expect(counts == [1])
+        // Coalescing presentation must retain the active event that armed the
+        // completion, even though it never reached the sidebar separately.
+        now = 1
+        tracker.advance()
+        #expect(tracker.count == 2)
+        #expect(tracker.sessionSummaries[firstID]?.hasUnreadCompletion == true)
+        #expect(counts == [1, 2])
+    }
+
+    @Test func stoppingBeforeCoalescedPublicationRejectsQueuedAttention() async {
+        let id = UUID()
+        let source = Source()
+        var counts: [Int] = []
+        var summaries: [[UUID: SessionAttentionSummary]] = []
+        let tracker = SessionAttentionTracker(
+            makeSource: { _ in source }, isViewed: { _ in false },
+            countDidChange: { counts.append($0) }, summariesDidChange: { summaries.append($0) },
+            automaticallySchedule: false
+        )
+        tracker.reconcile(owners: [id: UUID()])
+        source.send(.paused)
+        tracker.stop()
+        await nextMainQueueTurn()
+        #expect(tracker.count == 0)
+        #expect(counts.isEmpty)
+        #expect(summaries.isEmpty)
+        #expect(source.stops == 1)
+    }
+
+    @Test func coalescedDeliveryRechecksAReentrantConsumerBeforePublishingCount() async {
+        let id = UUID()
+        let source = Source()
+        var counts: [Int] = []
+        var tracker: SessionAttentionTracker?
+        tracker = SessionAttentionTracker(
+            makeSource: { _ in source }, isViewed: { _ in false },
+            countDidChange: { counts.append($0) },
+            summariesDidChange: { if !$0.isEmpty { tracker?.stop() } },
+            automaticallySchedule: false
+        )
+        defer { tracker = nil }
+        tracker?.reconcile(owners: [id: UUID()])
+        source.send(.paused)
+        await nextMainQueueTurn()
+        #expect(tracker?.count == 0)
+        #expect(counts.isEmpty)
+        #expect(source.stops == 1)
+    }
+
+    private func nextMainQueueTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
     @Test func automaticDeadlinePublishesUnreadCompletion() async throws {
         let id = UUID()
         let source = Source()
         var counts: [Int] = []
         let tracker = SessionAttentionTracker(
             makeSource: { _ in source }, isViewed: { _ in false },
-            countDidChange: { counts.append($0) }
+            countDidChange: { counts.append($0) }, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])
@@ -562,7 +665,7 @@ struct SessionAttentionTrackerTests {
             now: {
                 clockReads += 1
                 return ProcessInfo.processInfo.systemUptime
-            }
+            }, coalescesUpdates: false
         )
         defer { tracker.stop() }
         tracker.reconcile(owners: [id: UUID()])

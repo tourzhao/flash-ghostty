@@ -30,6 +30,62 @@ struct FlashFileBrowserSessionStateTests {
     }
 
     @Test
+    func terminalDirectoryChangesDuringRevealAreAppliedAfterAcknowledgement() throws {
+        let state = FlashFileBrowserSessionState(
+            sessionID: .init(),
+            workingDirectoryURL: directory("A")
+        )
+        state.requestReveal(directory("A"), workingDirectoryURL: directory("A"))
+        let request = try #require(state.revealRequest)
+
+        state.synchronizeTerminalWorkingDirectory(directory("B"))
+        state.synchronizeTerminalWorkingDirectory(directory("C"))
+        #expect(state.workingDirectoryURL == normalizedDirectory("A"))
+
+        state.acknowledgeRevealRequest(request.id)
+        #expect(state.revealRequest == nil)
+        #expect(state.workingDirectoryURL == normalizedDirectory("C"))
+    }
+
+    @Test
+    func staleAcknowledgementCannotConsumeDeferredTerminalDirectory() throws {
+        let state = FlashFileBrowserSessionState(
+            sessionID: .init(),
+            workingDirectoryURL: directory("A")
+        )
+        state.requestReveal(directory("A"), workingDirectoryURL: directory("A"))
+        let firstID = try #require(state.revealRequest?.id)
+        state.requestReveal(directory("B"), workingDirectoryURL: directory("B"))
+        let secondID = try #require(state.revealRequest?.id)
+        state.synchronizeTerminalWorkingDirectory(directory("C"))
+
+        state.acknowledgeRevealRequest(firstID)
+        #expect(state.revealRequest?.id == secondID)
+        #expect(state.workingDirectoryURL == normalizedDirectory("B"))
+
+        state.acknowledgeRevealRequest(secondID)
+        #expect(state.workingDirectoryURL == normalizedDirectory("C"))
+    }
+
+    @Test
+    func newerRevealOwnsDirectoryUntilAnotherTerminalUpdate() throws {
+        let state = FlashFileBrowserSessionState(
+            sessionID: .init(),
+            workingDirectoryURL: directory("A")
+        )
+        state.requestReveal(directory("A"), workingDirectoryURL: directory("A"))
+        state.synchronizeTerminalWorkingDirectory(directory("B"))
+        state.requestReveal(directory("C"), workingDirectoryURL: directory("C"))
+        let request = try #require(state.revealRequest)
+
+        state.acknowledgeRevealRequest(request.id)
+        #expect(state.workingDirectoryURL == normalizedDirectory("C"))
+
+        state.synchronizeTerminalWorkingDirectory(directory("D"))
+        #expect(state.workingDirectoryURL == normalizedDirectory("D"))
+    }
+
+    @Test
     func revealNeverMutatesPersistentTypeSelection() throws {
         let swift = FlashFileBrowserFileType(fileExtension: "swift")
         let state = FlashFileBrowserSessionState(

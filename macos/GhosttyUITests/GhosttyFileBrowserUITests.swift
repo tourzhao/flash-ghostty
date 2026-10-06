@@ -130,6 +130,60 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         )
     }
 
+    /// Plain shell commands must update the browser through real shell
+    /// integration, without a test-generated OSC 7 directory report.
+    @MainActor
+    func testFileBrowserFollowsPlainCDAndSelectedSession() throws {
+        let firstDirectory = workingDirectory.appendingPathComponent("new path", isDirectory: true)
+        let secondDirectory = workingDirectory.appendingPathComponent("second", isDirectory: true)
+        let firstFile = "first-session-only.txt"
+        let secondFile = "second-session-only.txt"
+        for (directory, name) in [(firstDirectory, firstFile), (secondDirectory, secondFile)] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(name.utf8).write(to: directory.appendingPathComponent(name))
+        }
+
+        let app = try ghosttyApplication(
+            defaultsSuite: "\(Self.defaultsSuiteName).FileBrowserCD.\(UUID().uuidString)"
+        )
+        app.launch()
+        XCTAssertTrue(waitForInitialFileRow(in: app))
+
+        for (command, expectedFile, previousFile) in [
+            ("cd \(shellQuoted(firstDirectory.path))", firstFile, "initial.swift"),
+            ("cd ..", "initial.swift", firstFile),
+            ("cd -", firstFile, "initial.swift"),
+        ] {
+            runShellCommand(command, in: app)
+            XCTAssertTrue(waitForFileRow(expectedFile, in: app), "Plain \(command) must switch the file browser")
+            XCTAssertTrue(app.buttons[previousFile].waitForNonExistence(timeout: 5))
+        }
+
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(waitForSelectedSession(at: 1, count: 2, in: app))
+        runShellCommand("cd \(shellQuoted(secondDirectory.path))", in: app)
+        XCTAssertTrue(waitForFileRow(secondFile, in: app))
+        XCTAssertTrue(app.buttons[firstFile].waitForNonExistence(timeout: 5))
+
+        for (index, expectedFile, previousFile) in [(0, firstFile, secondFile), (1, secondFile, firstFile)] {
+            app.typeKey("\(index + 1)", modifierFlags: .command)
+            XCTAssertTrue(waitForSelectedSession(at: index, count: 2, in: app))
+            XCTAssertTrue(waitForFileRow(expectedFile, in: app), "Each session must retain its own shell directory")
+            XCTAssertTrue(app.buttons[previousFile].waitForNonExistence(timeout: 5))
+        }
+
+        let sidebarToggle = element("terminal-session-sidebar.toggle", in: app)
+        XCTAssertTrue(sidebarToggle.waitForExistence(timeout: 5))
+        sidebarToggle.click()
+        XCTAssertTrue(element("terminal-session-sidebar", in: app).waitForNonExistence(timeout: 5))
+        runShellCommand("cd ..", in: app)
+        XCTAssertTrue(
+            waitForFileRow("initial.swift", in: app),
+            "Directory tracking must remain active while the session sidebar is hidden"
+        )
+        XCTAssertTrue(app.buttons[secondFile].waitForNonExistence(timeout: 5))
+    }
+
     /// Each native tab retains its terminal root, but only the selected root
     /// mounts the live Finder-style sidebar. Verify a freshly selected root
     /// recreates the list and its rows after every direction of tab switching.
@@ -273,6 +327,12 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         // `leftPane.click()` focused this exact center before the OSC 8 link
         // existed. Move across terminal cells first so the command-modified
         // hover must refresh Ghostty's cached hyperlink hit test.
+        // The input-source HUD can briefly appear after synthesized typing.
+        // Let it dismiss before XCTest's hover interruption handler sees it.
+        guard app.dialogs.firstMatch.waitForNonExistence(timeout: 5) else {
+            XCTFail("A dialog still blocks the terminal hyperlink interaction")
+            return
+        }
         leftSurface.coordinate(
             withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)
         ).hover()
@@ -287,6 +347,12 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
             "The OSC 8 menu action must reach background filesystem revalidation"
         )
 
+        // Releasing Command can leave the input-source HUD visible briefly.
+        // Wait before the next click invokes XCTest's interruption handler.
+        guard app.dialogs.firstMatch.waitForNonExistence(timeout: 5) else {
+            XCTFail("A dialog still blocks the split focus change")
+            return
+        }
         rightPane.click()
         XCTAssertTrue(
             waitForWorkingDirectory(focusedDirectory.path, in: app),
@@ -357,6 +423,15 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: app)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    private func runShellCommand(_ command: String, in app: XCUIApplication) {
+        let terminal = app.groups["Terminal pane"].textViews.firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        terminal.click()
+        pasteText(command, into: terminal)
+        terminal.typeKey(.return, modifierFlags: [])
     }
 
     @MainActor

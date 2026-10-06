@@ -827,6 +827,101 @@ struct FlashTerminalFileTargetTests {
         )
     }
 
+    @Test func revealMenuFallsBackToFinderThroughOutwardDirectorySymlink() throws {
+        let root = try temporaryDirectory()
+        let outsideRoot = try temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outsideRoot)
+        }
+
+        try writeFile(outsideRoot.appendingPathComponent("notes.txt"))
+        let link = root.appendingPathComponent("linked-directory")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outsideRoot)
+        let target = try #require(FlashTerminalFileTargetResolver.resolve(
+            link.appendingPathComponent("notes.txt").path,
+            workingDirectory: nil
+        ))
+
+        #expect(FlashTerminalFileActionRevealPolicy.destination(
+            for: target,
+            workingDirectory: root.path,
+            fileBrowserAvailable: true
+        ) == .finder)
+    }
+
+    @Test(arguments: [false, true])
+    func revealMenuCanSelectOutwardSymlinkEntry(isDirectory: Bool) throws {
+        let root = try temporaryDirectory()
+        let outsideRoot = try temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outsideRoot)
+        }
+
+        let destination = isDirectory ? outsideRoot : outsideRoot.appendingPathComponent("notes.txt")
+        if !isDirectory { try writeFile(destination) }
+        let link = root.appendingPathComponent("linked-entry")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: destination)
+        let target = try #require(FlashTerminalFileTargetResolver.resolve(
+            link.path,
+            workingDirectory: nil
+        ))
+
+        #expect(FlashTerminalFileActionRevealPolicy.destination(
+            for: target,
+            workingDirectory: root.path,
+            fileBrowserAvailable: true
+        ) == .fileBrowser)
+    }
+
+    @Test func revealMenuAllowsParentSymlinksWithinRoot() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let directory = root.appendingPathComponent("data", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try writeFile(directory.appendingPathComponent("notes.txt"))
+        let link = root.appendingPathComponent("linked-directory")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+        let target = try #require(FlashTerminalFileTargetResolver.resolve(
+            link.appendingPathComponent("notes.txt").path,
+            workingDirectory: nil
+        ))
+
+        #expect(FlashTerminalFileActionRevealPolicy.destination(
+            for: target,
+            workingDirectory: root.path,
+            fileBrowserAvailable: true
+        ) == .fileBrowser)
+    }
+
+    @Test func revealMenuSupportsSessionRootAndSymlinkedSessionRoot() throws {
+        let root = try temporaryDirectory()
+        let aliases = try temporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: aliases)
+        }
+
+        try writeFile(root.appendingPathComponent("notes.txt"))
+        let link = aliases.appendingPathComponent("workspace")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
+        for sessionRoot in [root, link] {
+            for selectedURL in [sessionRoot, sessionRoot.appendingPathComponent("notes.txt")] {
+                let target = try #require(FlashTerminalFileTargetResolver.resolve(
+                    selectedURL.path,
+                    workingDirectory: nil
+                ))
+                #expect(FlashTerminalFileActionRevealPolicy.destination(
+                    for: target,
+                    workingDirectory: sessionRoot.path,
+                    fileBrowserAvailable: true
+                ) == .fileBrowser)
+            }
+        }
+    }
+
     #if DEBUG
     @Test func uiTestAutoRevealRequiresDebugIdentityAndBothOptIns() {
         let completeEnvironment = [

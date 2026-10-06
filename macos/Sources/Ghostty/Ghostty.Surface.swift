@@ -235,3 +235,35 @@ extension Ghostty {
         }
     }
 }
+
+extension Ghostty.Surface: FlashSurfaceBookmarkSource {
+    /// The core owns the tracked position and releases it when this surface
+    /// closes. UI consumers hold only this opaque ID and a weak Surface.
+    @MainActor
+    func createBookmark() -> UInt64 {
+        ghostty_surface_bookmark_create(surface)
+    }
+
+    @MainActor
+    func resolveBookmark(_ bookmarkID: UInt64) -> FlashSurfaceBookmarkResolution {
+        var row: UInt64 = 0
+        switch ghostty_surface_bookmark_resolve(surface, bookmarkID, &row) {
+        case GHOSTTY_SURFACE_BOOKMARK_VALID:
+            return .valid(row: row)
+        case GHOSTTY_SURFACE_BOOKMARK_INACTIVE:
+            return .inactive
+        default:
+            return .invalid
+        }
+    }
+
+    @MainActor
+    func scrollToBookmark(_ bookmarkID: UInt64) -> Bool {
+        ghostty_surface_bookmark_scroll(surface, bookmarkID)
+    }
+
+    @MainActor
+    func releaseBookmark(_ bookmarkID: UInt64) {
+        ghostty_surface_bookmark_release(surface, bookmarkID)
+    }
+}

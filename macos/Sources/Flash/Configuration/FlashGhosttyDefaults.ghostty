@@ -11,6 +11,7 @@ macos-custom-icon = ~/.config/flash-ghostty/FLASH-Ghostty.icns
 # Preserve FLASH's macOS clipboard behavior with the upstream explicit modes.
 copy-on-select = clipboard
 middle-click-action = clipboard-paste
+right-click-action = copy
 
 # FLASH navigation pins operate on terminal-owned scrollback. Claude's
 # fullscreen renderer keeps a private virtual history that terminals cannot

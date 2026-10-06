@@ -495,6 +495,131 @@ pub fn scrollbar(self: *Terminal) PageList.Scrollbar {
     return result;
 }
 
+/// A bounded set of content anchors owned by a surface, rather than by the
+/// terminal. All operations require the caller to hold the terminal mutex.
+/// Screen storage generations must be checked before touching tracked pins:
+/// removing a screen destroys the pool which owns its pin pointers.
+pub const BookmarkSet = struct {
+    pub const capacity = 5;
+
+    pub const State = enum(c_int) {
+        invalid = 0,
+        inactive = 1,
+        valid = 2,
+    };
+
+    pub const Resolution = struct {
+        state: State,
+        row: usize = 0,
+    };
+
+    const Entry = struct {
+        id: u64,
+        screen: ScreenSet.Key,
+        screen_generation: usize,
+        pin: *PageList.Pin,
+    };
+
+    slots: [capacity]?Entry = .{null} ** capacity,
+    next_id: u64 = 1,
+
+    pub fn deinit(self: *BookmarkSet, t: *Terminal) void {
+        for (&self.slots) |*slot| {
+            if (slot.*) |entry| releaseEntry(t, entry);
+            slot.* = null;
+        }
+    }
+
+    /// Capture the visible top-left, including a viewport at the live screen.
+    /// Zero means that all five slots are occupied or IDs are exhausted.
+    pub fn create(self: *BookmarkSet, t: *Terminal) Allocator.Error!u64 {
+        var free_slot: ?*?Entry = null;
+        for (&self.slots) |*slot| {
+            if (slot.*) |entry| {
+                if (resolveEntry(t, entry).state != .invalid) continue;
+                releaseEntry(t, entry);
+                slot.* = null;
+            }
+            if (free_slot == null) free_slot = slot;
+        }
+        const slot = free_slot orelse return 0;
+        if (self.next_id == 0) return 0;
+
+        const screen = t.screens.active;
+        var pin = screen.pages.getTopLeft(.viewport);
+        pin.x = 0;
+        pin.invalidate_on_delete = true;
+        const tracked = try screen.pages.trackPin(pin);
+        const id = self.next_id;
+        // A released ID must never name a later bookmark in this surface.
+        self.next_id = std.math.add(u64, id, 1) catch 0;
+        slot.* = .{
+            .id = id,
+            .screen = t.screens.active_key,
+            .screen_generation = t.screens.generation(t.screens.active_key),
+            .pin = tracked,
+        };
+        return id;
+    }
+
+    pub fn resolve(self: *const BookmarkSet, t: *Terminal, id: u64) Resolution {
+        const entry = self.find(id) orelse return .{ .state = .invalid };
+        return resolveEntry(t, entry);
+    }
+
+    pub fn scroll(self: *const BookmarkSet, t: *Terminal, id: u64) bool {
+        const entry = self.find(id) orelse return false;
+        if (resolveEntry(t, entry).state != .valid) return false;
+        var pin = entry.pin.*;
+        // Viewport pins have navigation lifetime, not bookmark lifetime.
+        pin.invalidate_on_delete = false;
+        pin.x = 0;
+        t.screens.active.scroll(.{ .pin = pin });
+        return true;
+    }
+
+    /// Unknown IDs and handles whose screen storage was destroyed are safe.
+    pub fn release(self: *BookmarkSet, t: *Terminal, id: u64) void {
+        for (&self.slots) |*slot| {
+            const entry = slot.* orelse continue;
+            if (entry.id != id) continue;
+            releaseEntry(t, entry);
+            slot.* = null;
+            return;
+        }
+    }
+
+    fn find(self: *const BookmarkSet, id: u64) ?Entry {
+        for (self.slots) |slot| {
+            const entry = slot orelse continue;
+            if (entry.id == id) return entry;
+        }
+        return null;
+    }
+
+    fn owningScreen(t: *Terminal, entry: Entry) ?*Screen {
+        if (t.screens.generation(entry.screen) != entry.screen_generation)
+            return null;
+        return t.screens.get(entry.screen);
+    }
+
+    fn resolveEntry(t: *Terminal, entry: Entry) Resolution {
+        const screen = owningScreen(t, entry) orelse return .{ .state = .invalid };
+        if (entry.pin.garbage) return .{ .state = .invalid };
+        const pt = screen.pages.pointFromPin(.screen, entry.pin.*) orelse
+            return .{ .state = .invalid };
+        return .{
+            .state = if (t.screens.active_key == entry.screen) .valid else .inactive,
+            .row = pt.screen.y,
+        };
+    }
+
+    fn releaseEntry(t: *Terminal, entry: Entry) void {
+        const screen = owningScreen(t, entry) orelse return;
+        screen.pages.untrackPin(entry.pin);
+    }
+};
+
 /// Print UTF-8 encoded string to the terminal.
 pub fn printString(self: *Terminal, str: []const u8) !void {
     const view = try std.unicode.Utf8View.init(str);
@@ -3044,10 +3169,18 @@ pub fn insertLines(self: *Terminal, count: usize) void {
     defer self.screens.active.pages.untrackPin(cur_p);
 
     // Partial-width margins edit cells in stable rows; full-width moves rows.
-    if (!left_right) self.invalidateFullWidthRowRange(
-        self.screens.active.cursor.page_pin.node,
-        cur_p.node,
-    );
+    if (!left_right) {
+        self.screens.active.pages.shiftContentPins(
+            self.screens.active.cursor.page_pin.*,
+            cur_p.*,
+            adjusted_count,
+            .down,
+        );
+        self.invalidateFullWidthRowRange(
+            self.screens.active.cursor.page_pin.node,
+            cur_p.node,
+        );
+    }
 
     // Our current y position relative to the cursor
     var y: usize = rem;
@@ -3212,10 +3345,16 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
     defer self.screens.active.pages.untrackPin(cur_p);
 
     // Partial-width margins edit cells in stable rows; full-width moves rows.
-    if (!left_right) self.invalidateFullWidthRowRange(
-        cur_p.node,
-        cur_p.down(rem - 1).?.node,
-    );
+    if (!left_right) {
+        const last = cur_p.down(rem - 1).?;
+        self.screens.active.pages.shiftContentPins(
+            cur_p.*,
+            last,
+            adjusted_count,
+            .up,
+        );
+        self.invalidateFullWidthRowRange(cur_p.node, last.node);
+    }
 
     // Our current y position relative to the cursor
     var y: usize = 0;
@@ -4369,6 +4508,241 @@ test "Terminal setScrollback only affects primary screen" {
     );
     try testing.expect(alternate.no_scrollback);
     try testing.expectEqual(alternate, t.screens.active);
+}
+
+test "Terminal bookmarks capture live viewport and release bounded nonreused handles" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 8,
+        .rows = 3,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    const initial_pins = t.screens.active.pages.countTrackedPins();
+
+    const first = try bookmarks.create(&t);
+    try testing.expect(first != 0);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, first).state);
+    try testing.expectEqual(@as(usize, 0), bookmarks.resolve(&t, first).row);
+    try testing.expect(bookmarks.scroll(&t, first));
+    try t.printString("A\nB\nC\nD\nE\nF");
+    try testing.expectEqual(@as(usize, 0), bookmarks.resolve(&t, first).row);
+    try testing.expect(bookmarks.scroll(&t, first));
+    try testing.expectEqual(@as(usize, 0), t.scrollbar().offset);
+    try testing.expect(!t.screens.active.pages.viewport_pin.invalidate_on_delete);
+
+    var ids: [BookmarkSet.capacity]u64 = undefined;
+    ids[0] = first;
+    for (ids[1..]) |*id| id.* = try bookmarks.create(&t);
+    try testing.expectEqual(@as(u64, 0), try bookmarks.create(&t));
+    bookmarks.release(&t, first);
+    bookmarks.release(&t, first);
+    bookmarks.release(&t, 0);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, first).state);
+    const replacement = try bookmarks.create(&t);
+    try testing.expect(replacement > ids[ids.len - 1]);
+    try testing.expect(!bookmarks.scroll(&t, first));
+    bookmarks.deinit(&t);
+    try testing.expectEqual(initial_pins, t.screens.active.pages.countTrackedPins());
+}
+
+test "Terminal bookmarks follow column reflow then expire only the deleted anchor" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 8,
+        .rows = 3,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    try t.printString("12345678ABCDEFGH\nB\nC\nD\nE");
+    t.scrollViewport(.{ .row = 1 });
+    const deleted = try bookmarks.create(&t);
+    t.scrollViewport(.{ .row = 2 });
+    const retained = try bookmarks.create(&t);
+
+    try t.resize(testing.allocator, .{ .cols = 4, .rows = 3 });
+    const resolution = bookmarks.resolve(&t, deleted);
+    try testing.expectEqual(BookmarkSet.State.valid, resolution.state);
+    try testing.expectEqual(@as(usize, 2), resolution.row);
+    const cell = t.screens.active.pages.getCell(.{ .screen = .{
+        .y = @intCast(resolution.row),
+    } }).?.cell;
+    try testing.expectEqual(@as(u21, 'A'), cell.content.codepoint.data);
+    try testing.expect(bookmarks.scroll(&t, deleted));
+    try testing.expectEqual(resolution.row, t.scrollbar().offset);
+    try testing.expect(!t.screens.active.pages.viewport_pin.invalidate_on_delete);
+
+    try t.screens.active.pages.eraseRow(.{ .screen = .{
+        .y = @intCast(resolution.row),
+    } });
+    // PageList edits relocate its tracked cursor pin; the Screen owner must
+    // refresh its cached cursor coordinates before further screen operations.
+    t.screens.active.cursorReload();
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, deleted).state);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, retained).state);
+    try testing.expect(bookmarks.scroll(&t, retained));
+}
+
+test "Terminal bookmarks distinguish partial history deletion from retained active content" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 8,
+        .rows = 3,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    try t.printString("A\nB\nC\nD\nE\nF");
+    t.scrollViewport(.{ .row = 1 });
+    const deleted = try bookmarks.create(&t);
+    t.scrollViewport(.{ .bottom = {} });
+    const retained = try bookmarks.create(&t);
+    const before = bookmarks.resolve(&t, retained).row;
+    t.screens.active.eraseHistory(.{ .history = .{ .y = 1 } });
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, deleted).state);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, retained).state);
+    try testing.expectEqual(before - 2, bookmarks.resolve(&t, retained).row);
+
+    t.screens.active.eraseHistory(null);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, retained).state);
+    try testing.expectEqual(@as(usize, 0), bookmarks.resolve(&t, retained).row);
+    t.fullReset();
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, retained).state);
+    try testing.expect((try bookmarks.create(&t)) > retained);
+}
+
+test "Terminal bookmarks survive pruning outside their content page" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 80,
+        .rows = 3,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    const page_rows = t.screens.active.pages.pages.first.?.capacity().rows;
+    t.setScrollbackMaxLines(page_rows);
+    const deleted = try bookmarks.create(&t);
+    for (0..page_rows + 2) |_| try t.linefeed();
+    const retained = try bookmarks.create(&t);
+    const old_row = bookmarks.resolve(&t, retained).row;
+    const generation = t.scrollbar().content_generation;
+    var pruned = false;
+    for (0..page_rows * 2) |_| {
+        try t.linefeed();
+        if (t.scrollbar().content_generation == generation) continue;
+        pruned = true;
+        break;
+    }
+    try testing.expect(pruned);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, deleted).state);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, retained).state);
+    try testing.expect(bookmarks.resolve(&t, retained).row < old_row);
+    try testing.expect(bookmarks.scroll(&t, retained));
+    try testing.expectEqual(bookmarks.resolve(&t, retained).row, t.scrollbar().offset);
+}
+
+test "Terminal bookmarks retain inactive screens and reject destroyed screen storage" {
+    var t = try init(testing.io, testing.allocator, .{ .cols = 8, .rows = 3 });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    const primary = try bookmarks.create(&t);
+    _ = try t.switchScreen(.alternate);
+    const alternate = try bookmarks.create(&t);
+    try testing.expectEqual(BookmarkSet.State.inactive, bookmarks.resolve(&t, primary).state);
+    try testing.expect(!bookmarks.scroll(&t, primary));
+    _ = try t.switchScreen(.primary);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, primary).state);
+    try testing.expect(bookmarks.scroll(&t, primary));
+    t.screens.remove(testing.allocator, .alternate);
+    _ = try t.switchScreen(.alternate);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, alternate).state);
+    try testing.expect(!bookmarks.scroll(&t, alternate));
+    bookmarks.release(&t, alternate);
+    bookmarks.release(&t, alternate);
+    const replacement = try bookmarks.create(&t);
+    try testing.expect(replacement > alternate);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, replacement).state);
+}
+
+test "Terminal bookmarks follow full width line movement and expire displaced rows" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 8,
+        .rows = 4,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    try t.printString("A\nB\nC\nD");
+    const first = try bookmarks.create(&t);
+    t.setCursorPos(1, 1);
+    t.insertLines(1);
+    try testing.expectEqual(@as(usize, 1), bookmarks.resolve(&t, first).row);
+    try testing.expectEqual(@as(u21, 'A'), t.screens.active.pages.getCell(.{
+        .active = .{ .y = 1 },
+    }).?.cell.content.codepoint.data);
+    t.setCursorPos(2, 1);
+    t.deleteLines(1);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, first).state);
+    const live = try bookmarks.create(&t);
+    try t.screens.active.cursorScrollRegionUp(1);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, live).state);
+}
+
+test "Terminal bookmarks follow window shift below a cursor" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 8,
+        .rows = 3,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    try t.printString("A\nB\nC\nD\nE\nF");
+    const anchor = try bookmarks.create(&t);
+    const before = bookmarks.resolve(&t, anchor).row;
+    // A taller viewport makes the saved top row lie below the new cursor.
+    try t.resize(testing.allocator, .{ .cols = 8, .rows = 5 });
+    t.setCursorPos(1, 1);
+    try t.screens.active.cursorScrollAbove();
+    const result = bookmarks.resolve(&t, anchor);
+    try testing.expectEqual(BookmarkSet.State.valid, result.state);
+    try testing.expectEqual(before + 1, result.row);
+    try testing.expectEqual(@as(u21, 'D'), t.screens.active.pages.getCell(.{
+        .screen = .{ .y = @intCast(result.row) },
+    }).?.cell.content.codepoint.data);
+}
+
+test "Terminal bookmarks expire bounded deletion and sole page erase targets" {
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 8,
+        .rows = 3,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    try t.printString("A\nB\nC\nD\nE");
+    t.scrollViewport(.{ .row = 0 });
+    const deleted = try bookmarks.create(&t);
+    t.scrollViewport(.{ .row = 1 });
+    const retained = try bookmarks.create(&t);
+    try t.screens.active.pages.eraseRowBounded(.{ .screen = .{} }, 1);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, deleted).state);
+    try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, retained).state);
+    try testing.expectEqual(@as(usize, 0), bookmarks.resolve(&t, retained).row);
+    try testing.expectEqual(@as(u21, 'B'), t.screens.active.pages.getCell(.{
+        .screen = .{},
+    }).?.cell.content.codepoint.data);
+
+    t.fullReset();
+    const live = try bookmarks.create(&t);
+    t.screens.active.eraseActive(t.rows - 1);
+    try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, live).state);
 }
 
 test "Terminal scrollbar identity separates equal primary and alternate screens" {

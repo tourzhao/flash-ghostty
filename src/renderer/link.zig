@@ -100,17 +100,29 @@ pub const Set = struct {
 
         const str = builder.writer.buffered();
 
+        // Match the terminal's work budget. Pathological output must not keep
+        // an active hover link searching through the frame update indefinitely.
+        var match_param = try oni.MatchParam.init();
+        defer match_param.deinit();
+        try match_param.setRetryLimitInSearch(terminal.StringMap.oni_search_retry_limit);
+
         // Go through each link and see if we have any matches.
         for (self.links) |*link| {
             if (!link.active(mouse_viewport, mouse_mods)) continue;
 
             var offset: usize = 0;
             while (offset < str.len) {
-                var region = link.regex.search(
+                var region = link.regex.searchWithParam(
                     str[offset..],
                     .{},
+                    &match_param,
                 ) catch |err| switch (err) {
-                    error.Mismatch => break,
+                    error.Mismatch,
+                    error.RetryLimitInMatchOver,
+                    error.RetryLimitInSearchOver,
+                    error.MatchStackLimitOver,
+                    error.SubexpCallLimitInSearchOver,
+                    => break,
                     else => return err,
                 };
                 defer region.deinit();
@@ -120,6 +132,15 @@ pub const Set = struct {
                 const offset_end: usize = @intCast(region.ends()[0]);
                 const start = offset + offset_start;
                 const end = offset + offset_end;
+
+                // Empty matches highlight no cells. Advance over a complete
+                // UTF-8 codepoint so user regexes cannot stall this loop or
+                // make the next search start inside a multibyte character.
+                if (start == end) {
+                    if (end == str.len) break;
+                    offset = end + (std.unicode.utf8ByteSequenceLength(str[end]) catch 1);
+                    continue;
+                }
 
                 // Increment our offset by the number of bytes in the match.
                 // We defer this so that we can return the match before
@@ -388,4 +409,117 @@ test "renderCellMap mods no match" {
     try testing.expect(!result.contains(.{ .x = 3, .y = 0 }));
     try testing.expect(!result.contains(.{ .x = 1, .y = 1 }));
     try testing.expect(!result.contains(.{ .x = 1, .y = 2 }));
+}
+
+test "renderCellMap default URL and file links stay highlighted" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var t: terminal.Terminal = try .init(testing.io, alloc, .{
+        .cols = 64,
+        .rows = 2,
+    });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("https://example.com src/main.zig");
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+    var set = try Set.fromConfig(alloc, &.{.{
+        .regex = @import("../config/url.zig").macos_regex,
+        .action = .{ .open = {} },
+        .highlight = .{ .always = {} },
+    }});
+    defer set.deinit(alloc);
+
+    var result: terminal.RenderState.CellSet = .empty;
+    defer result.deinit(alloc);
+    try set.renderCellMap(alloc, &result, &state, null, .{});
+    try testing.expectEqual(@as(usize, 31), result.count());
+    for (0..32) |x| {
+        try testing.expectEqual(x != 19, result.contains(.{ .x = @intCast(x), .y = 0 }));
+    }
+}
+
+test "renderCellMap bounds pathological links and keeps later matchers working" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const prefix = "https://......................... ";
+
+    var t: terminal.Terminal = try .init(testing.io, alloc, .{
+        .cols = 64,
+        .rows = 2,
+    });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice(prefix ++ "TAIL");
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+    var set = try Set.fromConfig(alloc, &.{
+        .{
+            .regex = @import("../config/url.zig").macos_regex,
+            .action = .{ .open = {} },
+            .highlight = .{ .always = {} },
+        },
+        .{
+            .regex = "TAIL",
+            .action = .{ .open = {} },
+            .highlight = .{ .always = {} },
+        },
+    });
+    defer set.deinit(alloc);
+
+    // Establish that this fixture reaches the search budget, rather than
+    // merely happening not to match the default expression.
+    var match_param = try oni.MatchParam.init();
+    defer match_param.deinit();
+    try match_param.setRetryLimitInSearch(terminal.StringMap.oni_search_retry_limit);
+    try testing.expectError(error.RetryLimitInSearchOver, set.links[0].regex.searchWithParam(
+        prefix ++ "TAIL",
+        .{},
+        &match_param,
+    ));
+
+    var result: terminal.RenderState.CellSet = .empty;
+    defer result.deinit(alloc);
+    try set.renderCellMap(alloc, &result, &state, null, .{});
+    try testing.expectEqual(@as(usize, 4), result.count());
+    for (prefix.len..prefix.len + 4) |x| {
+        try testing.expect(result.contains(.{ .x = @intCast(x), .y = 0 }));
+    }
+}
+
+test "renderCellMap skips empty matches on UTF-8 boundaries" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var t: terminal.Terminal = try .init(testing.io, alloc, .{
+        .cols = 5,
+        .rows = 2,
+    });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("éb");
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+    var set = try Set.fromConfig(alloc, &.{.{
+        .regex = "(?=é)|b|$",
+        .action = .{ .open = {} },
+        .highlight = .{ .always = {} },
+    }});
+    defer set.deinit(alloc);
+
+    var result: terminal.RenderState.CellSet = .empty;
+    defer result.deinit(alloc);
+    try set.renderCellMap(alloc, &result, &state, null, .{});
+    try testing.expectEqual(@as(usize, 1), result.count());
+    try testing.expect(result.contains(.{ .x = 1, .y = 0 }));
 }

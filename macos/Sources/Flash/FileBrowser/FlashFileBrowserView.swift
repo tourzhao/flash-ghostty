@@ -180,7 +180,8 @@ struct FlashFileBrowserSidebar: View {
         .onChange(of: model.itemsRevision) { _ in
             presentation.setSource(
                 items: model.items,
-                directory: model.currentDirectory
+                directory: model.currentDirectory,
+                sourceRevision: model.itemsRevision
             )
         }
         .onChange(of: model.currentDirectory) { directory in

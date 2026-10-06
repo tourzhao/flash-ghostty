@@ -288,6 +288,61 @@ struct TerminalSessionProcessAttributionTests {
         #expect(fixture.counts.isEmpty)
     }
 
+    @Test func sharedProcessLookupKeepsConsumerBindingsIndependent() {
+        let resolver = Resolver()
+        let lookup = SessionProcessLookupCoalescer(lookup: resolver.lookup)
+        let source = Source()
+        let replacement = Source()
+        replacement.pid = 300
+        let sidebar = TerminalSessionMetadataMonitor(processLookup: lookup.request)
+        let attention = TerminalSessionMetadataMonitor(
+            processLookup: lookup.request, capturesInstructions: false
+        )
+        defer {
+            sidebar.stopMonitoring()
+            attention.stopMonitoring()
+        }
+        for monitor in [sidebar, attention] {
+            monitor.bindMetadataSource(
+                to: source, preserving: nil, contains: { $0 === source }, titleDidChange: { _, _ in }
+            )
+        }
+        #expect(resolver.requests.map(\.pid) == [100])
+        source.title = "Working"
+        source.progress = .init(state: .indeterminate, progress: nil)
+        sidebar.bindMetadataSource(
+            to: replacement, preserving: nil, contains: { $0 === replacement }, titleDidChange: { _, _ in }
+        )
+        #expect(resolver.requests.map(\.pid) == [100, 300])
+        resolver.requests[0].completion("codex")
+        #expect(attention.tool == .codex)
+        #expect(attention.activityStatus == .active)
+        #expect(sidebar.tool == .terminal)
+        resolver.requests[1].completion("zsh")
+        source.title = "Codex — finished"
+        source.progress = .init(state: .remove, progress: nil)
+        #expect(attention.activityStatus == .completed)
+        #expect(sidebar.activityStatus == .ready)
+    }
+
+    @Test func sharedProcessLookupRevalidatesAfterCompletionAndFailure() {
+        let resolver = Resolver()
+        let lookup = SessionProcessLookupCoalescer(lookup: resolver.lookup)
+        var results: [String?] = []
+        lookup.request(100) { results.append($0) }
+        lookup.request(100) { results.append($0) }
+        lookup.request(200) { results.append($0) }
+        #expect(resolver.requests.map(\.pid) == [100, 200])
+        resolver.requests[0].completion(nil)
+        #expect(results.count == 2)
+        #expect(results.allSatisfy { $0 == nil })
+        lookup.request(100) { results.append($0) }
+        #expect(resolver.requests.map(\.pid) == [100, 200, 100])
+        resolver.requests[2].completion("codex")
+        resolver.requests[1].completion("zsh")
+        #expect(results.compactMap { $0 } == ["codex", "zsh"])
+    }
+
     @MainActor private final class Resolver {
         struct Request {
             let pid: Int32
@@ -311,7 +366,7 @@ struct TerminalSessionProcessAttributionTests {
         lazy var tracker = SessionAttentionTracker(
             makeSource: { [weak self] _ in self?.monitor }, isViewed: { [weak self] _ in self?.viewed == true },
             countDidChange: { [weak self] in self?.counts.append($0) }, now: { [weak self] in self?.time ?? 0 },
-            automaticallySchedule: false
+            automaticallySchedule: false, coalescesUpdates: false
         )
 
         init(initialProgress: Ghostty.Action.ProgressReport? = nil, progressPID: Int32? = nil) {

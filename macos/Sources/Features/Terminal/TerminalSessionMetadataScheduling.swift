@@ -124,6 +124,37 @@ struct SessionProcessLookupThrottle {
     }
 }
 
+/// Sidebar and attention monitors keep independent attribution generations,
+/// but can share an in-flight ancestry read for the same foreground process.
+/// Completed results are not cached: a later request must revalidate the PID.
+@MainActor
+final class SessionProcessLookupCoalescer {
+    typealias Completion = @MainActor @Sendable (String?) -> Void
+    typealias Lookup = @MainActor (Int32, @escaping Completion) -> Void
+
+    private let lookup: Lookup
+    private var pending: [Int32: [Completion]] = [:]
+
+    init(lookup: @escaping Lookup) {
+        self.lookup = lookup
+    }
+
+    func request(_ processID: Int32, completion: @escaping Completion) {
+        if pending[processID] != nil {
+            pending[processID]?.append(completion)
+            return
+        }
+
+        pending[processID] = [completion]
+        lookup(processID) { [weak self] name in
+            guard let completions = self?.pending.removeValue(forKey: processID) else { return }
+            // Remove the request before delivery so a reentrant refresh starts
+            // a fresh lookup instead of joining a result already being applied.
+            for completion in completions { completion(name) }
+        }
+    }
+}
+
 struct SessionInstructionStore {
     static let capacity = 32
 

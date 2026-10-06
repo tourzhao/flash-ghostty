@@ -229,6 +229,44 @@ struct FlashFileBrowserFileSystemTests {
     }
 
     @Test
+    func hiddenDotEntriesSkipMetadataButHiddenFlagsStillApply() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["visible.txt", "flag-hidden.txt", ".hidden.txt", ".hidden-folder"] {
+            try makeFile(named: name, contents: "", in: root)
+        }
+        let descriptor = Darwin.open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else { throw FlashFileBrowserDescriptorIO.currentPOSIXError() }
+        defer { Darwin.close(descriptor) }
+
+        var metadataNames: [String] = []
+        let metadataReader: (String, Int32, Bool) -> stat? = { name, descriptor, followsLink in
+            metadataNames.append(name)
+            var metadata = FlashFileBrowserDescriptorIO.entryMetadata(
+                named: name, in: descriptor, followingSymbolicLinks: followsLink
+            )
+            if name == "flag-hidden.txt" { metadata?.st_flags |= UInt32(UF_HIDDEN) }
+            return metadata
+        }
+
+        let visible = try FlashFileBrowserDirectoryReader.items(
+            in: descriptor, directoryURL: root, showingHiddenFiles: false,
+            metadataReader: metadataReader
+        )
+        #expect(visible.map(\.name) == ["visible.txt"])
+        #expect(Set(metadataNames) == ["visible.txt", "flag-hidden.txt"])
+
+        metadataNames.removeAll()
+        let all = try FlashFileBrowserDirectoryReader.items(
+            in: descriptor, directoryURL: root, showingHiddenFiles: true,
+            metadataReader: metadataReader
+        )
+        #expect(all.count == 4)
+        #expect(metadataNames.count == 4)
+        #expect(all.filter(\.isHidden).count == 3)
+    }
+
+    @Test
     func contentsCannotLeakFromRetargetedAncestorPath() async throws {
         let container = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: container) }

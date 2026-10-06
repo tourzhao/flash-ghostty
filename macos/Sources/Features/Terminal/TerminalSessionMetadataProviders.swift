@@ -37,6 +37,52 @@ enum TerminalSessionVisibleContentsAnalyzer {
     }
 }
 
+/// Shares pure screen analysis between consumers of one surface's text cache.
+/// Entries contain no views and bound the retained screen contents. Exact text
+/// and tool equality are required;
+/// callers still validate their own binding generation before applying results.
+final class SessionVisibleContentsAnalysisCache: @unchecked Sendable {
+    private struct Entry {
+        let tool: TerminalSessionTool
+        let contents: String
+        let analysis: TerminalSessionVisibleContentsAnalysis
+    }
+
+    private let lock = NSLock()
+    private let capacity: Int
+    private var entries: [UUID: Entry] = [:]
+    private var recency: [UUID] = []
+
+    init(capacity: Int = 64) {
+        precondition(capacity > 0)
+        self.capacity = capacity
+    }
+
+    func analyze(
+        surfaceID: UUID,
+        tool: TerminalSessionTool,
+        contents: String,
+        using analyzer: (TerminalSessionTool, String) -> TerminalSessionVisibleContentsAnalysis = {
+            TerminalSessionVisibleContentsAnalyzer.analyze(tool: $0, visibleContents: $1)
+        }
+    ) -> TerminalSessionVisibleContentsAnalysis {
+        lock.withLock {
+            recency.removeAll { $0 == surfaceID }
+            recency.append(surfaceID)
+            if let entry = entries[surfaceID], entry.tool == tool, entry.contents == contents {
+                return entry.analysis
+            }
+
+            let analysis = analyzer(tool, contents)
+            entries[surfaceID] = Entry(tool: tool, contents: contents, analysis: analysis)
+            if recency.count > capacity {
+                entries.removeValue(forKey: recency.removeFirst())
+            }
+            return analysis
+        }
+    }
+}
+
 /// Provider-specific terminal conventions are isolated behind this protocol so
 /// adding another agent does not add branches to the sidebar or window controller.
 private protocol TerminalSessionMetadataProvider {

@@ -77,9 +77,7 @@ struct FlashSurfaceNavigationOverlay: View {
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
 
-                if isScrollToBottomVisible {
-                    scrollToBottomButton
-                }
+                scrollToBottomButton
             }
         }
         .padding(.trailing, 18)
@@ -124,6 +122,8 @@ struct FlashSurfaceNavigationOverlay: View {
         .buttonStyle(.plain)
         .foregroundStyle(isScrollToBottomHovered ? Color.primary : Color.secondary)
         .background(controlBackground(isHovered: isScrollToBottomHovered))
+        .disabled(!isScrollToBottomEnabled)
+        .opacity(isScrollToBottomEnabled ? 1 : 0.48)
         .onHover { isScrollToBottomHovered = $0 }
         .backport.pointerStyle(.link)
         .help("Scroll to Bottom")
@@ -181,11 +181,14 @@ struct FlashSurfaceNavigationOverlay: View {
         .buttonStyle(.plain)
         .foregroundStyle(isHovered ? Color.primary : Color.secondary)
         .background(controlBackground(isHovered: isHovered))
+        .opacity(pin.isAvailable ? 1 : 0.48)
         .onHover { hovering in
             hoveredPinNumber = hovering ? pin.number : nil
         }
         .backport.pointerStyle(.link)
-        .help("Go to Pin \(pin.number) · Right-click to remove")
+        .help(pin.isAvailable
+              ? "Go to Pin \(pin.number) · Right-click to remove"
+              : "Pin \(pin.number) is on the other terminal screen · Right-click to remove")
         .contextMenu {
             Button("Remove Pin \(pin.number)", role: .destructive) {
                 navigationModel.removePin(number: pin.number)
@@ -195,7 +198,9 @@ struct FlashSurfaceNavigationOverlay: View {
             "terminal-surface.pin.\(surfaceView.id.uuidString).\(pin.number)"
         )
         .accessibilityLabel("Pin \(pin.number)")
-        .accessibilityHint("Moves to this saved terminal position.")
+        .accessibilityHint(pin.isAvailable
+                           ? "Moves to this saved terminal position."
+                           : "Available when its terminal screen is active.")
         .accessibilityAction(named: Text("Remove Pin")) {
             navigationModel.removePin(number: pin.number)
         }
@@ -217,54 +222,36 @@ struct FlashSurfaceNavigationOverlay: View {
     }
 
     private func scrollToBottom() {
+        // Scrolling is queued; subsequent scrollbar notifications confirm
+        // arrival at the bottom. Refresh current state without guessing it.
         if surfaceView.surfaceModel?.perform(
             action: FlashSurfaceNavigationAction.scrollToBottom.bindingAction
-        ) == true {
-            if let bottomOffset = navigationModel.latestSnapshot.history.bottomOffset {
-                navigationModel.updateCurrentOffset(bottomOffset)
-            }
+        ) == true, let snapshot = currentCoreNavigationSnapshot() {
+            navigationModel.setSnapshot(snapshot)
         }
         Ghostty.moveFocus(to: surfaceView)
     }
 
     private func addPin() {
         defer { Ghostty.moveFocus(to: surfaceView) }
-        guard let snapshot = currentCoreNavigationSnapshot() else {
-            navigationModel.removeAllPins()
-            return
+        navigationModel.bindBookmarkSource(surfaceView.surfaceModel)
+        _ = navigationModel.addPin()
+        if let snapshot = currentCoreNavigationSnapshot() {
+            navigationModel.setSnapshot(snapshot)
         }
-        _ = navigationModel.addPin(at: snapshot)
     }
 
     private func scroll(to pin: FlashSurfacePin) {
         defer { Ghostty.moveFocus(to: surfaceView) }
-        guard let row = navigationModel.targetRow(
-            for: pin.number
-        ) else {
-            navigationModel.removePin(number: pin.number)
-            return
-        }
-
-        if surfaceView.surfaceModel?.scrollToHistoryRow(
-            row,
-            contentGeneration: pin.contentGeneration,
-            screenIdentity: pin.screenIdentity
-        ) == true {
-            navigationModel.updateCurrentOffset(row)
-        } else {
-            // The core revalidates under the renderer mutex. A rejection means
-            // this cached pin lost its content identity between notification
-            // delivery and the click, so it must not remain actionable.
-            navigationModel.removePin(number: pin.number)
+        if navigationModel.scrollToPin(number: pin.number),
+           let snapshot = currentCoreNavigationSnapshot() {
+            navigationModel.setSnapshot(snapshot)
         }
     }
 
     private var addPinHelp: String {
-        if !navigationModel.latestSnapshot.history.hasScrollableHistory {
-            return "No Scrollback to Pin Yet"
-        }
         if !isPinningAvailable {
-            return "Scroll Up to Pin"
+            return "Terminal Position Unavailable"
         }
         if !navigationModel.canAddPin {
             return "Maximum of 5 Pins Reached"
@@ -273,20 +260,20 @@ struct FlashSurfaceNavigationOverlay: View {
     }
 
     private func updatePresentation(from scrollbar: Ghostty.Action.Scrollbar?) {
+        navigationModel.bindBookmarkSource(surfaceView.surfaceModel)
+        if let snapshot = currentCoreNavigationSnapshot() {
+            navigationModel.setSnapshot(snapshot)
+            return
+        }
         guard let scrollbar else {
             navigationModel.setSnapshot(.empty)
             return
         }
-
-        let resolvedSample = resolveSample(from: scrollbar)
-        if resolvedSample.identitySource == .unavailable {
-            navigationModel.removeAllPins()
-        }
-        navigationModel.setSnapshot(resolvedSample.sample.snapshot)
+        navigationModel.setSnapshot(snapshot(from: scrollbar))
     }
 
-    private var isScrollToBottomVisible: Bool {
-        navigationModel.presentation.isScrollToBottomVisible
+    private var isScrollToBottomEnabled: Bool {
+        navigationModel.presentation.isScrollToBottomEnabled
     }
 
     private var isPinningAvailable: Bool {
@@ -301,21 +288,18 @@ struct FlashSurfaceNavigationOverlay: View {
     }
 
     private func handleScrollbarUpdate(_ scrollbar: Ghostty.Action.Scrollbar) {
-        navigationModel.enqueue(resolveSample(from: scrollbar))
+        navigationModel.enqueue(snapshot(from: scrollbar))
     }
 
-    private func resolveSample(
+    private func snapshot(
         from scrollbar: Ghostty.Action.Scrollbar
-    ) -> FlashSurfaceNavigationResolvedSample {
-        FlashSurfaceNavigationSampleResolver.resolve(
-            geometry: FlashSurfaceScrollbarGeometry(
+    ) -> FlashSurfaceNavigationSnapshot {
+        FlashSurfaceNavigationSnapshot(
+            history: FlashSurfaceHistoryShape(
                 total: scrollbar.total,
-                offset: scrollbar.offset,
                 length: scrollbar.len
             ),
-            cachedHistory: navigationModel.latestSnapshot.history,
-            requiresHistoryIdentity: !navigationModel.pins.isEmpty,
-            fetchSnapshot: currentCoreNavigationSnapshot
+            offset: scrollbar.offset
         )
     }
 
@@ -335,9 +319,7 @@ struct FlashSurfaceNavigationOverlay: View {
     ) -> FlashSurfaceHistoryShape {
         FlashSurfaceHistoryShape(
             total: scrollbar.total,
-            length: scrollbar.len,
-            contentGeneration: scrollbar.contentGeneration,
-            screenIdentity: scrollbar.screenIdentity
+            length: scrollbar.len
         )
     }
 }

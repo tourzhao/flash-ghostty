@@ -39,6 +39,10 @@ final class FlashFileBrowserModel: ObservableObject {
     private var backHistory: [URL] = []
     var forwardHistory: [URL] = []
     private var loadGeneration: UInt = 0
+    private var loadTask: Task<Void, Never>?
+    private var runningLoad: LoadRequest?
+    private var pendingLoad: LoadRequest?
+    var pendingLoadCount: Int { pendingLoad == nil ? 0 : 1 }
     var operationGeneration: UInt = 0
     private var synchronizationGeneration: UInt = 0
     private var directoryMonitorGeneration: UInt = 0
@@ -63,7 +67,8 @@ final class FlashFileBrowserModel: ObservableObject {
     /// Synchronize the browser with the selected terminal session.
     ///
     /// A temporary nil directory from the same session preserves the last
-    /// usable location. A different session with no directory clears all
+    /// usable location unless an in-flight root binding invalidates its
+    /// navigation anchors. A different session with no directory clears all
     /// state, preventing one session's files from appearing under another.
     func synchronize(
         sessionID: SessionWorkspace.SessionID,
@@ -94,8 +99,17 @@ final class FlashFileBrowserModel: ObservableObject {
             guard generation == synchronizationGeneration,
                   sessionID == synchronizedSessionID else { return }
             if let bindingError {
+                resetNavigation(to: nil)
+                invalidateOperations()
                 errorMessage = bindingError
+                return
             }
+            // Rebinding clears child-directory identities even when the root
+            // path is unchanged. Resume from the newly validated root instead
+            // of retaining a child that can no longer pass anchored reads.
+            resetNavigation(to: preservedRoot)
+            invalidateOperations()
+            await reload()
             return
         }
 
@@ -112,17 +126,16 @@ final class FlashFileBrowserModel: ObservableObject {
         guard generation == synchronizationGeneration,
               sessionID == synchronizedSessionID else { return }
         if let bindingError {
-            if changesRoot {
-                resetNavigation(to: nil)
-            }
+            resetNavigation(to: nil)
+            invalidateOperations()
             errorMessage = bindingError
             return
         }
 
-        if changesRoot {
-            resetNavigation(to: normalizedDirectory)
-            invalidateOperations()
-        }
+        // A pending bind can install another root and then return to this
+        // same path. Its child anchors and pending operations are still stale.
+        resetNavigation(to: normalizedDirectory)
+        invalidateOperations()
         await reload()
     }
 
@@ -142,6 +155,7 @@ final class FlashFileBrowserModel: ObservableObject {
     }
 
     private func load(showsLoadingIndicator: Bool) async {
+        guard !Task.isCancelled else { return }
         guard let directory = currentDirectory,
               let root = sessionRoot else {
             invalidateLoads(clearItems: true)
@@ -150,11 +164,12 @@ final class FlashFileBrowserModel: ObservableObject {
 
         loadGeneration &+= 1
         let generation = loadGeneration
-        let requestedDirectory = directory
-        let requestedShowingHiddenFiles = showingHiddenFiles
-        let requestedTransientTarget = transientRevealedHiddenTarget
-        let requestsHiddenFiles = requestedShowingHiddenFiles ||
-            requestedTransientTarget != nil
+        let context = LoadContext(
+            directory: directory,
+            root: root,
+            showingHiddenFiles: showingHiddenFiles,
+            transientTarget: transientRevealedHiddenTarget
+        )
 
         if showsLoadingIndicator, !isLoading {
             isLoading = true
@@ -163,14 +178,113 @@ final class FlashFileBrowserModel: ObservableObject {
             errorMessage = nil
         }
 
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                enqueueLoad(.init(
+                    generation: generation,
+                    context: context,
+                    waiters: [.init(generation: generation, continuation: continuation)]
+                ))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelLoadWaiter(generation: generation)
+            }
+        }
+    }
+
+    /// Keep one running scan and one replaceable latest request. Callers for
+    /// the same context follow the latest request so reveal and post-mutation
+    /// reconciliation still await a current snapshot before continuing.
+    private func enqueueLoad(_ request: LoadRequest) {
+        guard loadTask != nil else {
+            startLoad(request)
+            return
+        }
+        var latest = request
+        if runningLoad?.context == latest.context {
+            latest.waiters.append(contentsOf: runningLoad?.waiters ?? [])
+            runningLoad?.waiters.removeAll()
+        }
+        if let pendingLoad {
+            if pendingLoad.context == latest.context {
+                latest.waiters.append(contentsOf: pendingLoad.waiters)
+            } else {
+                resumeLoadWaiters(pendingLoad.waiters)
+            }
+        }
+        pendingLoad = latest
+        loadTask?.cancel()
+    }
+
+    private func startLoad(_ request: LoadRequest) {
+        runningLoad = request
+        loadTask = Task { @MainActor [weak self] in
+            await self?.performLoad(request)
+            self?.finishLoad(generation: request.generation)
+        }
+    }
+
+    private func finishLoad(generation: UInt) {
+        guard runningLoad?.generation == generation else { return }
+        let waiters = runningLoad?.waiters ?? []
+        runningLoad = nil
+        loadTask = nil
+        if let pendingLoad {
+            self.pendingLoad = nil
+            startLoad(pendingLoad)
+        }
+        resumeLoadWaiters(waiters)
+    }
+
+    private func cancelLoadWaiter(generation: UInt) {
+        if let index = pendingLoad?.waiters.firstIndex(where: { $0.generation == generation }),
+           let waiter = pendingLoad?.waiters.remove(at: index) {
+            waiter.continuation.resume()
+            if pendingLoad?.waiters.isEmpty == true {
+                pendingLoad = nil
+                loadGeneration &+= 1
+                isLoading = false
+            }
+            return
+        }
+        guard let index = runningLoad?.waiters.firstIndex(where: { $0.generation == generation }),
+              let waiter = runningLoad?.waiters.remove(at: index) else { return }
+        waiter.continuation.resume()
+        if runningLoad?.waiters.isEmpty == true {
+            loadTask?.cancel()
+            if pendingLoad == nil {
+                loadGeneration &+= 1
+                isLoading = false
+            }
+        }
+    }
+
+    private func resumeLoadWaiters(_ waiters: [LoadWaiter]) {
+        for waiter in waiters {
+            waiter.continuation.resume()
+        }
+    }
+
+    private func performLoad(_ request: LoadRequest) async {
+        let generation = request.generation
+        let requestedDirectory = request.context.directory
+        let root = request.context.root
+        let requestedShowingHiddenFiles = request.context.showingHiddenFiles
+        let requestedTransientTarget = request.context.transientTarget
+        let requestsHiddenFiles = requestedShowingHiddenFiles ||
+            requestedTransientTarget != nil
+
         do {
+            try Task.checkCancellation()
             let loadedItems = try await fileSystem.contents(
                 of: requestedDirectory,
                 showingHiddenFiles: requestsHiddenFiles,
                 allowedRoot: root
             )
 
-            guard generation == loadGeneration,
+            guard !Task.isCancelled,
+                  generation == loadGeneration,
                   requestedDirectory == currentDirectory,
                   root == sessionRoot,
                   requestedShowingHiddenFiles == showingHiddenFiles,
@@ -185,7 +299,8 @@ final class FlashFileBrowserModel: ObservableObject {
 
             // Revalidate after the actor hop. A navigation, preference, reveal,
             // or newer load that happened during comparison owns the UI now.
-            guard generation == loadGeneration,
+            guard !Task.isCancelled,
+                  generation == loadGeneration,
                   requestedDirectory == currentDirectory,
                   root == sessionRoot,
                   requestedShowingHiddenFiles == showingHiddenFiles,
@@ -526,6 +641,11 @@ final class FlashFileBrowserModel: ObservableObject {
 
     private func invalidateLoads(clearItems: Bool) {
         loadGeneration &+= 1
+        loadTask?.cancel()
+        resumeLoadWaiters(runningLoad?.waiters ?? [])
+        runningLoad?.waiters.removeAll()
+        resumeLoadWaiters(pendingLoad?.waiters ?? [])
+        pendingLoad = nil
         isLoading = false
         if clearItems { clearItemsIfNeeded() }
     }
@@ -653,5 +773,23 @@ final class FlashFileBrowserModel: ObservableObject {
         let result = await binding.value
         pendingRootBindingCount -= 1
         return result
+    }
+
+    private struct LoadContext: Equatable {
+        let directory: URL
+        let root: URL
+        let showingHiddenFiles: Bool
+        let transientTarget: URL?
+    }
+
+    private struct LoadWaiter {
+        let generation: UInt
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
+    private struct LoadRequest {
+        let generation: UInt
+        let context: LoadContext
+        var waiters: [LoadWaiter]
     }
 }

@@ -216,7 +216,11 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
             XCTAssertTrue(waitForWorkingDirectory("/private/tmp", in: app))
             let sentinel = fixtureDirectory.appendingPathComponent("running-\(index)")
             let quotedPath = sentinel.path.replacingOccurrences(of: "'", with: "'\\''")
-            app.groups["Terminal pane"].typeText("touch '\(quotedPath)'; sleep 600\n")
+            app.activate()
+            let terminal = app.groups["Terminal pane"].textViews.firstMatch
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            pasteText("touch '\(quotedPath)'; sleep 600", into: terminal)
+            terminal.typeKey(.return, modifierFlags: [])
             // The shell creates this only after its pre-exec integration has
             // reported a running command. Ordinary shell jobs intentionally
             // do not use the sidebar's AI-provider activity indicators.
@@ -257,6 +261,34 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
             app.wait(for: \.windows.count, toEqual: 0, timeout: 10),
             "Accepting both busy sessions must also close the idle session from the original window"
         )
+    }
+
+    /// Paste exact shell bytes so the host's input source cannot compose them.
+    @MainActor
+    private func pasteText(_ value: String, into element: XCUIElement) {
+        let pasteboard = NSPasteboard.general
+        let originalItems = pasteboard.pasteboardItems?.map { item in
+            item.types.compactMap { type in
+                item.data(forType: type).map { (type, $0) }
+            }
+        }
+        defer {
+            pasteboard.clearContents()
+            if let originalItems {
+                let restoredItems = originalItems.map { values in
+                    let item = NSPasteboardItem()
+                    for (type, data) in values {
+                        item.setData(data, forType: type)
+                    }
+                    return item
+                }
+                pasteboard.writeObjects(restoredItems)
+            }
+        }
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString(value, forType: .string))
+        element.typeKey("v", modifierFlags: .command)
     }
 
     @MainActor

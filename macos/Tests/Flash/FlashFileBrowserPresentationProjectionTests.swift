@@ -228,6 +228,67 @@ struct FileBrowserProjectionTests {
         )
     }
 
+    @Test
+    func cachedPreparationSurvivesQueryTypeAndRevealChanges() async throws {
+        let worker = FlashFileBrowserPresentationWorker()
+        let source = makeItem("file2.swift", inode: 1)
+        let target = makeItem("file10.md", inode: 2)
+        var input = makeInput(
+            items: [target, source],
+            sort: .init(field: .name, direction: .ascending)
+        )
+        input.sourceRevision = 1
+
+        let initial = try #require(await worker.project(input))
+        #expect(initial.snapshot.items == [source, target])
+        input.query = "file2"
+        let searched = try #require(await worker.project(input))
+        #expect(searched.snapshot.items == [source])
+
+        let missingType = FlashFileBrowserFileType(fileExtension: "zig")
+        input.selectedTypes = [missingType]
+        let filtered = try #require(await worker.project(input))
+        #expect(filtered.snapshot.items.isEmpty)
+        #expect(filtered.snapshot.availableFileTypes == [
+            FlashFileBrowserFileType(fileExtension: "md"),
+            FlashFileBrowserFileType(fileExtension: "swift"),
+            missingType,
+        ])
+
+        input.revealedItemID = target.id
+        let revealed = try #require(await worker.project(input))
+        #expect(revealed.snapshot.items == [target])
+        #expect(revealed.snapshot.rowByItemID == [target.id: 0])
+        #expect(await worker.preparationCount == 1)
+    }
+
+    @Test
+    func sourceAndSortChangesRebuildCachedPreparation() async throws {
+        let worker = FlashFileBrowserPresentationWorker()
+        let older = makeItem("file2.swift", inode: 1, modificationDate: .distantPast)
+        let newer = makeItem("file10.md", inode: 2, modificationDate: .distantFuture)
+        var input = makeInput(items: [older, newer])
+        input.sourceRevision = 1
+        let initial = try #require(await worker.project(input))
+        #expect(initial.snapshot.items == [newer, older])
+
+        input.sort = .init(field: .name, direction: .ascending)
+        let sorted = try #require(await worker.project(input))
+        #expect(sorted.snapshot.items == [older, newer])
+        #expect(await worker.preparationCount == 2)
+
+        let replacement = makeItem("file2.swift", inode: 3, modificationDate: .distantFuture)
+        input.items = [replacement]
+        input.sourceRevision = 2
+        let refreshed = try #require(await worker.project(input))
+        #expect(refreshed.snapshot.items == [replacement])
+        #expect(refreshed.snapshot.rowByItemID[older.id] == nil)
+        #expect(refreshed.snapshot.availableFileTypes == [
+            FlashFileBrowserFileType(fileExtension: "swift"),
+        ])
+        #expect(await worker.preparationCount == 3)
+    }
+
     private func makeInput(
         items: [FlashFileBrowserItem],
         query: String = "",
@@ -380,6 +441,28 @@ private actor AsyncProjectionProbe {
 
 @Suite @MainActor
 struct FileBrowserPresentationStoreTests {
+    @Test
+    func revealWithTheSameSourceRevisionReusesPreparedRows() async {
+        let directory = URL(fileURLWithPath: "/tmp/Projection-Revision")
+        let item = makeItem("file.swift", inode: 1, directory: directory)
+        let worker = FlashFileBrowserPresentationWorker()
+        let store = FlashFileBrowserPresentationStore(worker: worker)
+        _ = await store.presentRevealedItem(
+            item.id, items: [item], directory: directory, sourceRevision: 7
+        )
+        _ = await store.presentRevealedItem(
+            item.id, items: [item], directory: directory, sourceRevision: 7
+        )
+        #expect(await worker.preparationCount == 1)
+
+        let replacement = makeItem("replacement.txt", inode: 2, directory: directory)
+        _ = await store.presentRevealedItem(
+            replacement.id, items: [replacement], directory: directory, sourceRevision: 8
+        )
+        #expect(store.snapshot.items == [replacement])
+        #expect(await worker.preparationCount == 2)
+    }
+
     @Test
     func largeSourceChurnKeepsOnlyTheLatestPendingProjection() async {
         let directory = URL(fileURLWithPath: "/tmp/Projection-Churn")

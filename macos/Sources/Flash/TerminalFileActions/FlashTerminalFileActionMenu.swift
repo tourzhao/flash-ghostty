@@ -47,6 +47,8 @@ enum FlashTerminalFileActionMenu {
         sourceContext: FlashTerminalFileActionSourceContext,
         onFailure: (@Sendable () -> Void)?
     ) {
+        let fileBrowserAvailable =
+            sourceContext.currentTerminalController?.usesSessionSidebarTitlebar == true
         preparationQueue.async {
             guard let target = FlashTerminalFileTargetResolver.resolve(
                 rawValue,
@@ -73,6 +75,11 @@ enum FlashTerminalFileActionMenu {
             // are synchronous. Prepare all of them away from the UI thread;
             // the main queue only constructs and displays native menu objects.
             let applicationMetadata = applicationCache.metadata(for: target)
+            let revealDestination = FlashTerminalFileActionRevealPolicy.destination(
+                for: target,
+                workingDirectory: workingDirectory,
+                fileBrowserAvailable: fileBrowserAvailable
+            )
 
             DispatchQueue.main.async { @MainActor in
                 guard FlashTerminalFileMenuPresentationPolicy.shouldPresent(
@@ -83,6 +90,7 @@ enum FlashTerminalFileActionMenu {
                 let menu = makeMenu(
                     for: target,
                     applicationMetadata: applicationMetadata,
+                    revealDestination: revealDestination,
                     workingDirectory: workingDirectory,
                     terminalController: terminalController,
                     sourceContext: sourceContext
@@ -152,6 +160,7 @@ private extension FlashTerminalFileActionMenu {
     static func makeMenu(
         for target: FlashTerminalFileTarget,
         applicationMetadata: FlashTerminalFileApplicationMenuMetadata,
+        revealDestination: FlashTerminalFileActionRevealDestination,
         workingDirectory: String?,
         terminalController: TerminalController?,
         sourceContext: FlashTerminalFileActionSourceContext
@@ -211,11 +220,10 @@ private extension FlashTerminalFileActionMenu {
 
         if hasOpenActions { menu.addItem(.separator()) }
 
-        let revealDestination = FlashTerminalFileActionRevealPolicy.destination(
-            for: target,
-            workingDirectory: workingDirectory,
-            fileBrowserAvailable: terminalController?.usesSessionSidebarTitlebar == true
-        )
+        // Filesystem containment was prepared off-main. Recheck only the live
+        // presentation capability here in case configuration changed meanwhile.
+        let revealDestination = terminalController?.usesSessionSidebarTitlebar == true
+            ? revealDestination : .finder
         let revealItem = NSMenuItem(
             title: revealDestination.title,
             action: revealDestination == .fileBrowser
@@ -253,8 +261,9 @@ enum FlashTerminalFileActionRevealDestination: Equatable, Sendable {
 }
 
 /// The session file browser is intentionally rooted at the shell working
-/// directory. An absolute terminal link outside that boundary must fall back
-/// to Finder instead of presenting an action guaranteed to be rejected.
+/// directory. Both the link spelling and the directory that must be browsed
+/// must stay within that root. Resolving symlinks performs filesystem work, so
+/// callers prepare this policy away from the main actor.
 enum FlashTerminalFileActionRevealPolicy {
     static func destination(
         for target: FlashTerminalFileTarget,
@@ -267,13 +276,22 @@ enum FlashTerminalFileActionRevealPolicy {
             workingDirectory.hasPrefix("/")
         else { return .finder }
 
-        let rootComponents = URL(fileURLWithPath: workingDirectory)
-            .standardizedFileURL
-            .pathComponents
-        let targetComponents = target.lexicalURL
-            .standardizedFileURL
-            .pathComponents
-        return targetComponents.starts(with: rootComponents)
+        let rootURL = URL(fileURLWithPath: workingDirectory).standardizedFileURL
+        let targetURL = target.lexicalURL.standardizedFileURL
+        let rootComponents = rootURL.pathComponents
+        let targetComponents = targetURL.pathComponents
+        guard targetComponents.starts(with: rootComponents) else { return .finder }
+
+        // Revealing the root opens it directly instead of browsing its parent.
+        if targetComponents == rootComponents { return .fileBrowser }
+
+        // Select the lexical entry in its parent, even when the entry itself is
+        // an outward-pointing symlink. Only a symlink in its parent path would
+        // force the browser to navigate outside the permitted root.
+        let parentComponents = targetURL.deletingLastPathComponent()
+            .resolvingSymlinksInPath().pathComponents
+        let resolvedRootComponents = rootURL.resolvingSymlinksInPath().pathComponents
+        return parentComponents.starts(with: resolvedRootComponents)
             ? .fileBrowser
             : .finder
     }

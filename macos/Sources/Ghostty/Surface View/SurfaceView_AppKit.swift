@@ -253,6 +253,10 @@ extension Ghostty {
         /// of the SwiftUI view hierarchy, for example when changing splits
         var scrollbar: Ghostty.Action.Scrollbar?
 
+        /// Tracks the actual pasteboard write during an explicit copy action.
+        /// Programmatic clipboard writes and copy-on-select do not show feedback.
+        private var selectionCopySucceeded: Bool?
+
         /// Monotonic timestamp of the latest wheel or trackpad input. FLASH uses
         /// this to keep optional metadata reads out of an active scroll gesture.
         private(set) var lastScrollInputUptime: TimeInterval?
@@ -273,6 +277,10 @@ extension Ghostty {
         // True when we've consumed a left mouse-down only to move focus and
         // should suppress the matching mouse-up from being reported.
         private var suppressNextLeftMouseUp: Bool = false
+
+        /// AppKit may dispatch the original left click after menu(for:) has
+        /// already handled Control-click as a secondary-button action.
+        private var consumedControlClickEventNumber: Int?
 
         // A small delay that is introduced before a title change to avoid flickers
         private var titleChangeTimer: Timer?
@@ -526,6 +534,7 @@ extension Ghostty {
             // sent to stop things like mouse selection.
             if !focused {
                 suppressNextLeftMouseUp = false
+                consumedControlClickEventNumber = nil
             }
 
             // Notify libghostty
@@ -999,12 +1008,27 @@ extension Ghostty {
         }
 
         override func mouseDown(with event: NSEvent) {
+            if consumedControlClickEventNumber == event.eventNumber { return }
+            consumedControlClickEventNumber = nil
             guard let surface = self.surface else { return }
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
         }
 
         override func mouseUp(with event: NSEvent) {
+            if consumedControlClickEventNumber != nil {
+                consumedControlClickEventNumber = nil
+                if let surface {
+                    ghostty_surface_mouse_button(
+                        surface,
+                        GHOSTTY_MOUSE_RELEASE,
+                        GHOSTTY_MOUSE_RIGHT,
+                        Ghostty.ghosttyMods(event.modifierFlags)
+                    )
+                }
+                return
+            }
+
             // If this mouse-up corresponds to a focus-only click transfer,
             // suppress it so we don't emit a release without a press.
             if suppressNextLeftMouseUp {
@@ -1042,12 +1066,15 @@ extension Ghostty {
             guard let surface = self.surface else { return super.rightMouseDown(with: event) }
 
             let mods = Ghostty.ghosttyMods(event.modifierFlags)
-            if ghostty_surface_mouse_button(
-                surface,
-                GHOSTTY_MOUSE_PRESS,
-                GHOSTTY_MOUSE_RIGHT,
-                mods
-            ) {
+            let consumed = withSelectionCopyFeedback {
+                ghostty_surface_mouse_button(
+                    surface,
+                    GHOSTTY_MOUSE_PRESS,
+                    GHOSTTY_MOUSE_RIGHT,
+                    mods
+                )
+            }
+            if consumed {
                 // Consumed
                 return
             }
@@ -1682,12 +1709,20 @@ extension Ghostty {
                 // processed by the core, so we need to manually send a right
                 // mouse down event.
                 //
-                // Note this never sounds a right mouse up event but that's the
-                // same as normal right-click with capturing disabled from AppKit.
-                surfaceModel.sendMouseButton(.init(
-                    action: .press,
-                    button: .right,
-                    mods: .init(nsFlags: event.modifierFlags)))
+                // If a menu is shown, AppKit consumes the release too. For a
+                // direct action, mouseUp sends the matching right release.
+                let consumed = withSelectionCopyFeedback {
+                    ghostty_surface_mouse_button(
+                        surfaceModel.unsafeCValue,
+                        GHOSTTY_MOUSE_PRESS,
+                        GHOSTTY_MOUSE_RIGHT,
+                        Ghostty.ghosttyMods(event.modifierFlags)
+                    )
+                }
+                if consumed {
+                    consumedControlClickEventNumber = event.eventNumber
+                    return nil
+                }
 
             default:
                 return nil
@@ -1701,7 +1736,10 @@ extension Ghostty {
 
             // If we have a selection, add copy
             if let text = self.accessibilitySelectedText(), text.count > 0 {
-                menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+                item = menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+                item.target = self
+                item.toolTip = "Copy selected text to the clipboard"
+                item.setImageIfDesired(systemSymbolName: "doc.on.clipboard")
             }
             menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "")
 
@@ -1736,9 +1774,31 @@ extension Ghostty {
         @IBAction func copy(_ sender: Any?) {
             guard let surface = self.surface else { return }
             let action = "copy_to_clipboard"
-            if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
+            let copied = withSelectionCopyFeedback {
+                ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8)))
+            }
+            if !copied {
                 AppDelegate.logger.warning("action failed action=\(action, privacy: .public)")
             }
+        }
+
+        private func withSelectionCopyFeedback(_ action: () -> Bool) -> Bool {
+            selectionCopySucceeded = false
+            defer { selectionCopySucceeded = nil }
+            let consumed = action()
+            // Context-menu selection can trigger copy-on-select too. Only
+            // acknowledge an explicit copy after the core releases its lock.
+            if consumed && selectionCopySucceeded == true {
+                NotificationCenter.default.post(name: .flashTerminalSelectionCopied, object: self)
+            }
+            return consumed
+        }
+
+        /// Called by the synchronous pasteboard callback without reading the
+        /// core again: copying already holds the renderer mutex.
+        func recordSelectionCopyWrite(succeeded: Bool) {
+            guard selectionCopySucceeded != nil else { return }
+            selectionCopySucceeded = selectionCopySucceeded == true || succeeded
         }
 
         @IBAction func paste(_ sender: Any?) {
@@ -2425,6 +2485,13 @@ extension Ghostty.SurfaceView {
     }
 
     override func accessibilityValue() -> Any? {
+        #if DEBUG
+        // Opt-in UI tests verify the actual viewport without changing the
+        // normal accessibility buffer used by screen readers.
+        if ProcessInfo.processInfo.environment["GHOSTTY_TEST_EXPOSE_VISIBLE_VIEWPORT"] == "true" {
+            return cachedVisibleContents.get()
+        }
+        #endif
         return cachedScreenContents.get()
     }
 

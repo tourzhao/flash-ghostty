@@ -5221,6 +5221,15 @@ pub fn eraseRow(
 ) !void {
     defer self.assertIntegrity();
     const pn = self.pin(pt).?;
+    self.invalidateContentPins(pn.node, pn.y, pn.y + 1);
+
+    // A viewport at or above the deleted row does not move up one absolute
+    // row. Its pin is still valid, but fixupViewport's prefix-removal shortcut
+    // cannot update this cached offset correctly.
+    var deleted_row_end = pn;
+    deleted_row_end.x = pn.node.cols() - 1;
+    if (self.viewport == .pin and !deleted_row_end.before(self.viewport_pin.*))
+        self.viewport_pin_row_offset = null;
 
     // Removing a history row shifts the absolute identity of every row below
     // it while leaving scrollbar geometry unchanged.
@@ -5345,6 +5354,7 @@ pub fn eraseRowBounded(
     // this function are for where it differs from eraseRow.
 
     const pn = self.pin(pt).?;
+    self.invalidateContentPins(pn.node, pn.y, pn.y + 1);
 
     // A bounded history shift can still replace the content addressed by a
     // saved absolute row, even though total and viewport length do not move.
@@ -5594,6 +5604,7 @@ fn eraseRows(
     // linked list.
     var it = self.pageIterator(.right_down, tl_pt, bl_pt);
     while (it.next()) |chunk| {
+        self.invalidateContentPins(chunk.node, chunk.start, chunk.end);
         // If the chunk is a full page, deinit thit page and remove it from
         // the linked list.
         if (chunk.fullPage()) {
@@ -5708,6 +5719,8 @@ fn erasePage(self: *PageList, node: *List.Node) void {
     // public erase operations maintain this contract by construction.
     assert(node.prev == null or node.next == null);
 
+    self.invalidateContentPins(node, 0, node.rows());
+
     // Update any tracked pins to move to the previous or next page.
     const pin_keys = self.tracked_pins.keys();
     for (pin_keys) |p| {
@@ -5723,6 +5736,61 @@ fn erasePage(self: *PageList, node: *List.Node) void {
     // Remove the page from the linked list
     self.pages.remove(node);
     self.destroyNode(node);
+}
+
+/// Expire opt-in content anchors whose original physical rows are deleted.
+/// Ordinary cursor/selection pins keep their existing relocation behavior.
+pub fn invalidateContentPins(
+    self: *PageList,
+    node: *List.Node,
+    start: usize,
+    end: usize,
+) void {
+    for (self.tracked_pins.keys()) |p| {
+        if (p == self.viewport_pin or !p.invalidate_on_delete or
+            p.node != node or p.y < start or p.y >= end) continue;
+        p.garbage = true;
+    }
+}
+
+/// Follow complete rows moved within a scrolling region, expiring only the
+/// rows which leave that region. This supplements cell/row swaps which do not
+/// otherwise relocate tracked pins.
+pub fn shiftContentPins(
+    self: *PageList,
+    first_pin: Pin,
+    last_pin: Pin,
+    count: usize,
+    direction: enum { up, down },
+) void {
+    var first = first_pin;
+    first.x = 0;
+    var last = last_pin;
+    last.x = last.node.cols() - 1;
+    var removed_first = switch (direction) {
+        .up => first,
+        .down => last.up(count - 1).?,
+    };
+    removed_first.x = 0;
+    var removed_last = switch (direction) {
+        .up => first.down(count - 1).?,
+        .down => last,
+    };
+    removed_last.x = removed_last.node.cols() - 1;
+    for (self.tracked_pins.keys()) |p| {
+        if (p == self.viewport_pin or !p.invalidate_on_delete or p.garbage or
+            !p.isBetween(first, last)) continue;
+        if (p.isBetween(removed_first, removed_last)) {
+            p.garbage = true;
+            continue;
+        }
+        const moved = switch (direction) {
+            .up => p.up(count).?,
+            .down => p.down(count).?,
+        };
+        p.node = moved.node;
+        p.y = moved.y;
+    }
 }
 
 /// Returns the pin for the given point. The pin is NOT tracked so it
@@ -7208,6 +7276,10 @@ pub const Pin = struct {
     /// pin could use this data and make their own determination of
     /// semantics.
     garbage: bool = false,
+
+    /// Content bookmarks expire when their original row is deleted. Cursor,
+    /// viewport and selection pins retain their existing relocation semantics.
+    invalidate_on_delete: bool = false,
 
     pub inline fn rowAndCell(self: Pin) struct {
         row: *pagepkg.Row,

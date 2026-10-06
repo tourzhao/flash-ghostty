@@ -1,6 +1,18 @@
 import AppKit
 import Combine
 
+/// The native selection boundary may accept a setter before its getter updates.
+/// Keeping this boundary injectable lets tests exercise that AppKit transition
+/// without creating or displaying a real native tab stack.
+@MainActor
+protocol NativeTabGroupSelecting: AnyObject {
+    var windows: [NSWindow] { get }
+    var selectedWindow: NSWindow? { get }
+    func selectWindowSafely(_ window: NSWindow) -> Bool
+}
+
+extension NSWindowTabGroup: NativeTabGroupSelecting {}
+
 /// Bridges AppKit's native tab presentation to a `SessionWorkspace`.
 ///
 /// Membership changes are explicit (`register`/`unregister`). A native tab
@@ -71,6 +83,21 @@ final class NativeTabGroupAdapter: ObservableObject {
     private var windowsBySessionID: [SessionID: WindowBinding] = [:]
     private var sessionIDsByWindowIdentity: [ObjectIdentifier: SessionID] = [:]
     private var partitionReconciliationGeneration: UInt = 0
+    private static var presentationGeneration: UInt = 0
+
+    private final class PresentationRequest {
+        let sessionID: SessionID
+        let generation: UInt
+        weak var tabGroup: (any NativeTabGroupSelecting)?
+
+        init(sessionID: SessionID, generation: UInt, tabGroup: any NativeTabGroupSelecting) {
+            self.sessionID = sessionID
+            self.generation = generation
+            self.tabGroup = tabGroup
+        }
+    }
+
+    private var pendingPresentation: PresentationRequest?
 
     init(workspace: SessionWorkspace) {
         self.workspace = workspace
@@ -131,6 +158,9 @@ final class NativeTabGroupAdapter: ObservableObject {
     /// an existing logical workspace.
     @discardableResult
     func unregisterSession(_ sessionID: SessionID) -> Bool {
+        if pendingPresentation?.sessionID == sessionID {
+            pendingPresentation = nil
+        }
         if let binding = windowsBySessionID.removeValue(forKey: sessionID) {
             sessionIDsByWindowIdentity.removeValue(forKey: binding.identity)
             cancelPendingPartitionReconciliation()
@@ -211,7 +241,7 @@ final class NativeTabGroupAdapter: ObservableObject {
 
     /// Reads a native group as a consistency event, not as persistent storage.
     @discardableResult
-    func reconcile(_ tabGroup: NSWindowTabGroup) -> ReconciliationResult {
+    func reconcile(_ tabGroup: any NativeTabGroupSelecting) -> ReconciliationResult {
         pruneReleasedWindows()
 
         let windows = tabGroup.windows
@@ -226,7 +256,12 @@ final class NativeTabGroupAdapter: ObservableObject {
         )
 
         if case .synchronized = result {
-            lastCompleteTabGroup = tabGroup
+            lastCompleteTabGroup = tabGroup as? NSWindowTabGroup
+            if let request = pendingPresentation,
+               selectedSessionID == request.sessionID {
+                request.tabGroup = tabGroup
+                schedulePresentation(request)
+            }
         }
 
         return result
@@ -341,7 +376,16 @@ final class NativeTabGroupAdapter: ObservableObject {
     /// does not imply that a deferred native transition has completed. The
     /// workspace changes only after a complete native snapshot confirms it.
     @discardableResult
-    func selectSession(_ sessionID: SessionID, in tabGroup: NSWindowTabGroup) -> Bool {
+    func selectSession(_ sessionID: SessionID, in tabGroup: any NativeTabGroupSelecting) -> Bool {
+        Self.cancelPendingPresentations()
+        pendingPresentation = nil
+        return selectNativeSession(sessionID, in: tabGroup)
+    }
+
+    private func selectNativeSession(
+        _ sessionID: SessionID,
+        in tabGroup: any NativeTabGroupSelecting
+    ) -> Bool {
         guard workspace.contains(sessionID),
               let targetWindow = window(for: sessionID),
               tabGroup.windows.contains(where: { $0 === targetWindow }) else {
@@ -362,6 +406,70 @@ final class NativeTabGroupAdapter: ObservableObject {
             _ = reconcile(tabGroup)
         }
         return true
+    }
+
+    /// External focus requests must also raise an already-selected background
+    /// tab. Wait until the native selection is complete across an event-loop
+    /// boundary before ordering its window, which can otherwise detach a tab.
+    @discardableResult
+    func presentSession(_ sessionID: SessionID, in tabGroup: any NativeTabGroupSelecting) -> Bool {
+        Self.cancelPendingPresentations()
+        pendingPresentation = nil
+        let generation = Self.presentationGeneration
+        guard selectNativeSession(sessionID, in: tabGroup) else { return false }
+        guard generation == Self.presentationGeneration else { return true }
+        let request = PresentationRequest(
+            sessionID: sessionID,
+            generation: generation,
+            tabGroup: tabGroup
+        )
+        pendingPresentation = request
+        schedulePresentation(request)
+        return true
+    }
+
+    /// Focus is application-wide: presenting another workspace or standalone
+    /// window must also supersede deferred selection in this adapter.
+    static func cancelPendingPresentations() {
+        presentationGeneration &+= 1
+    }
+
+    static func presentStandaloneWindow(_ window: NSWindow) {
+        cancelPendingPresentations()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func schedulePresentation(_ request: PresentationRequest) {
+        DispatchQueue.main.async { [weak self, weak request] in
+            guard let self, let request,
+                  self.pendingPresentation === request,
+                  request.generation == Self.presentationGeneration,
+                  let tabGroup = request.tabGroup,
+                  let window = self.window(for: request.sessionID),
+                  tabGroup.selectedWindow === window else { return }
+
+            let windows = tabGroup.windows
+            let result = self.reconcile(NativeState(
+                orderedSessionIDs: windows.compactMap { self.sessionID(for: $0) },
+                selectedSessionID: request.sessionID,
+                reportedWindowCount: windows.count
+            ))
+            guard case .synchronized = result else { return }
+
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            // Deminiaturization can itself deliver native-tab callbacks. A
+            // newer request or selection must not be overridden by this one.
+            guard self.pendingPresentation === request,
+                  request.generation == Self.presentationGeneration,
+                  tabGroup.selectedWindow === window,
+                  tabGroup.windows.count == windows.count,
+                  Set(tabGroup.windows.map(ObjectIdentifier.init)) ==
+                    Set(windows.map(ObjectIdentifier.init)) else { return }
+            self.pendingPresentation = nil
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func pruneReleasedWindows() {
@@ -469,6 +577,30 @@ final class SessionUndoRestorationSet<Element: AnyObject> {
     var liveValues: [Element] {
         removeReleasedEntries()
         return entries.compactMap(\.value)
+    }
+
+    /// Keep the undo/redo coordinator alive independently of the controllers
+    /// being closed. ExpiringUndoManager holds its target weakly, so that target
+    /// must be the application owner rather than one of the closed sessions.
+    func registerUndo<Owner: AnyObject>(
+        withOwner owner: Owner,
+        in undoManager: ExpiringUndoManager,
+        expiresAfter duration: Duration,
+        afterRestore: @escaping @MainActor () -> Void,
+        redo: @escaping @MainActor ([Element]) -> Void
+    ) {
+        undoManager.registerUndo(withTarget: owner, expiresAfter: duration) { [self] owner in
+            // The individual restore actions execute later in the undo group.
+            var wasRedone = false
+            DispatchQueue.main.async {
+                guard !wasRedone else { return }
+                afterRestore()
+            }
+            undoManager.registerUndo(withTarget: owner, expiresAfter: duration) { [self] _ in
+                wasRedone = true
+                redo(liveValues)
+            }
+        }
     }
 
     private func removeReleasedEntries() {

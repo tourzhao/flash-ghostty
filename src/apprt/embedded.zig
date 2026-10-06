@@ -1977,6 +1977,36 @@ pub const CAPI = struct {
         return surface.core_surface.scrollbarSnapshot().snapshotCval();
     }
 
+    export fn ghostty_surface_bookmark_create(surface: *Surface) u64 {
+        return surface.core_surface.bookmarkCreate() catch |err| {
+            log.warn("error creating terminal bookmark err={}", .{err});
+            return 0;
+        };
+    }
+
+    export fn ghostty_surface_bookmark_resolve(
+        surface: *Surface,
+        id: u64,
+        row: ?*u64,
+    ) terminal.Terminal.BookmarkSet.State {
+        const result = surface.core_surface.bookmarkResolve(id);
+        if (result.state != .invalid) {
+            if (row) |out| out.* = @intCast(result.row);
+        }
+        return result.state;
+    }
+
+    export fn ghostty_surface_bookmark_scroll(surface: *Surface, id: u64) bool {
+        return surface.core_surface.bookmarkScroll(id) catch |err| {
+            log.warn("error scrolling to terminal bookmark err={}", .{err});
+            return false;
+        };
+    }
+
+    export fn ghostty_surface_bookmark_release(surface: *Surface, id: u64) void {
+        surface.core_surface.bookmarkRelease(id);
+    }
+
     /// Scroll only if the saved row still belongs to the same active history.
     export fn ghostty_surface_scroll_to_row_if_history_matches(
         surface: *Surface,

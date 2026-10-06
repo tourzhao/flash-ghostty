@@ -1320,34 +1320,63 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         undoManager.beginUndoGrouping()
         defer { undoManager.endUndoGrouping() }
 
+        let requestedControllerIDs = Set(controllers.map(ObjectIdentifier.init))
+        var closedControllerIDs = Set<ObjectIdentifier>()
         for controller in controllers {
-            controller.closeTabImmediately(registerRedo: false) { restoredController in
-                restorations.insert(restoredController)
+            let controllerID = ObjectIdentifier(controller)
+            guard !closedControllerIDs.contains(controllerID) else { continue }
+
+            // Closing the last tab destroys the old native group. Preserve a
+            // whole requested group in one undo so its tabs are reconstructed
+            // together instead of each reopening in an independent window.
+            let nativeWindows = controller.window?.tabGroup?.windows ?? []
+            let nativeControllers = nativeWindows.compactMap {
+                $0.windowController as? TerminalController
+            }
+            let nativeControllerIDs = Set(nativeControllers.map(ObjectIdentifier.init))
+            if nativeWindows.count > 1,
+               nativeControllers.count == nativeWindows.count,
+               nativeControllerIDs.isSubset(of: requestedControllerIDs),
+               nativeControllerIDs.isDisjoint(with: closedControllerIDs) {
+                closedControllerIDs.formUnion(nativeControllerIDs)
+                controller.closeWindowImmediately(registerRedo: false) { restoredController in
+                    restorations.insert(restoredController)
+                }
+            } else {
+                // A surviving or newly added tab must stay outside the close
+                // request, even if its native group changed during review.
+                closedControllerIDs.insert(controllerID)
+                controller.closeTabImmediately(registerRedo: false) { restoredController in
+                    restorations.insert(restoredController)
+                }
             }
         }
 
-        undoManager.registerUndo(
-            withTarget: self,
-            expiresAfter: undoExpiration
-        ) { target in
-            // Individual tab restorations execute after this coordinator in the
-            // undo group. Defer focus until all native attachments have settled.
-            DispatchQueue.main.async {
-                if let window = target.window {
+        let preferredSessionID = sessionID
+        restorations.registerUndo(
+            withOwner: ghostty,
+            in: undoManager,
+            expiresAfter: undoExpiration,
+            afterRestore: { [weak self] in
+                let restoredControllers = restorations.liveValues.filter { !$0.sessionSidebarIsClosing }
+                let target = self.flatMap { $0.sessionSidebarIsClosing ? nil : $0 } ??
+                    restoredControllers.first { $0.sessionID == preferredSessionID } ??
+                    restoredControllers.last
+                if let target, let window = target.window {
                     _ = target.focusSessionWindowSafely(window)
                 }
-            }
-
-            undoManager.registerUndo(
-                withTarget: target,
-                expiresAfter: target.undoExpiration
-            ) { target in
-                target.closeSessionsAsTrackedUndoGroup(
-                    restorations.liveValues,
+            },
+            redo: { [weak self] restoredControllers in
+                let controllers = restoredControllers.filter { !$0.sessionSidebarIsClosing }
+                let target = self.flatMap { $0.sessionSidebarIsClosing ? nil : $0 } ??
+                    controllers.first { $0.sessionID == preferredSessionID } ??
+                    controllers.first
+                target?.closeSessionsAsTrackedUndoGroup(
+                    controllers,
                     actionName: actionName
                 )
             }
-        }
+        )
         undoManager.setActionName(actionName)
     }
 

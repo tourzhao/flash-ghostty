@@ -26,6 +26,7 @@ struct FlashFileBrowserPresentationSort: Equatable, Sendable {
 
 struct FlashFileBrowserPresentationInput: Equatable, Sendable {
     var items: [FlashFileBrowserItem]
+    var sourceRevision: UInt = 0
     var directoryPath: String?
     var query: String
     var selectedTypes: Set<FlashFileBrowserFileType>
@@ -71,60 +72,85 @@ struct FlashFileBrowserPresentationSnapshot: Equatable, Sendable {
 
 struct FlashFileBrowserPresentationProjection: Sendable {
     let snapshot: FlashFileBrowserPresentationSnapshot
-    /// Testable evidence that filtering and type collection share one source
-    /// traversal. Sorting naturally performs comparator calls afterwards.
+    /// Source rows visited by filtering. Prepared sorting and type metadata
+    /// may be reused by subsequent requests for the same source revision.
     let sourceVisitCount: Int
 }
 
 /// Pure, Sendable projection suitable for detached execution and unit tests.
 enum FlashFileBrowserPresentationProjector {
+    struct PreparedSource: Sendable {
+        struct Row: Sendable {
+            let item: FlashFileBrowserItem
+            let fileType: FlashFileBrowserFileType?
+        }
+
+        let rows: [Row]
+        let availableTypes: Set<FlashFileBrowserFileType>
+    }
+
+    /// Prepare only when source rows or sorting change. Filtering this order
+    /// preserves the same stable comparator without sorting each search result.
+    static func prepare(
+        _ input: FlashFileBrowserPresentationInput,
+        fileTypeResolver: (FlashFileBrowserItem) -> FlashFileBrowserFileType? = {
+            FlashFileBrowserTypeFilter.fileType(for: $0)
+        }
+    ) -> PreparedSource {
+        var types: Set<FlashFileBrowserFileType> = []
+        var rows = input.items.map { item in
+            let fileType = fileTypeResolver(item)
+            if let fileType { types.insert(fileType) }
+            return PreparedSource.Row(item: item, fileType: fileType)
+        }
+        rows.sort {
+            isOrderedBefore($0.item, $1.item, using: input.sort)
+        }
+        return .init(rows: rows, availableTypes: types)
+    }
+
+    static func project(
+        _ input: FlashFileBrowserPresentationInput,
+        preparedSource: PreparedSource
+    ) -> FlashFileBrowserPresentationProjection {
+        let query = FlashFileBrowserTypeFilter.normalizedQuery(input.query)
+        var items: [FlashFileBrowserItem] = []
+        items.reserveCapacity(preparedSource.rows.count)
+
+        for row in preparedSource.rows where FlashFileBrowserTypeFilter.isVisible(
+            row.item,
+            normalizedQuery: query,
+            selectedTypes: input.selectedTypes,
+            resolvedFileType: row.fileType,
+            revealing: input.revealedItemID
+        ) {
+            items.append(row.item)
+        }
+
+        var rowByItemID: [FlashFileBrowserItem.ID: Int] = [:]
+        rowByItemID.reserveCapacity(items.count)
+        for (row, item) in items.enumerated() {
+            rowByItemID[item.id] = row
+        }
+
+        return .init(
+            snapshot: .init(
+                items: items,
+                availableFileTypes: preparedSource.availableTypes
+                    .union(input.selectedTypes).sorted(),
+                rowByItemID: rowByItemID
+            ),
+            sourceVisitCount: preparedSource.rows.count
+        )
+    }
+
     static func project(
         _ input: FlashFileBrowserPresentationInput,
         fileTypeResolver: (FlashFileBrowserItem) -> FlashFileBrowserFileType? = {
             FlashFileBrowserTypeFilter.fileType(for: $0)
         }
     ) -> FlashFileBrowserPresentationProjection {
-        var availableTypes = input.selectedTypes
-        var visibleItems: [FlashFileBrowserItem] = []
-        visibleItems.reserveCapacity(input.items.count)
-        let normalizedQuery = FlashFileBrowserTypeFilter.normalizedQuery(input.query)
-        var sourceVisitCount = 0
-
-        for item in input.items {
-            sourceVisitCount += 1
-            let fileType = fileTypeResolver(item)
-            if let fileType {
-                availableTypes.insert(fileType)
-            }
-            if FlashFileBrowserTypeFilter.isVisible(
-                item,
-                normalizedQuery: normalizedQuery,
-                selectedTypes: input.selectedTypes,
-                resolvedFileType: fileType,
-                revealing: input.revealedItemID
-            ) {
-                visibleItems.append(item)
-            }
-        }
-
-        visibleItems.sort { lhs, rhs in
-            isOrderedBefore(lhs, rhs, using: input.sort)
-        }
-
-        var rowByItemID: [FlashFileBrowserItem.ID: Int] = [:]
-        rowByItemID.reserveCapacity(visibleItems.count)
-        for (row, item) in visibleItems.enumerated() {
-            rowByItemID[item.id] = row
-        }
-
-        return .init(
-            snapshot: .init(
-                items: visibleItems,
-                availableFileTypes: availableTypes.sorted(),
-                rowByItemID: rowByItemID
-            ),
-            sourceVisitCount: sourceVisitCount
-        )
+        project(input, preparedSource: prepare(input, fileTypeResolver: fileTypeResolver))
     }
 
     private static func isOrderedBefore(
@@ -185,23 +211,51 @@ actor FlashFileBrowserPresentationWorker {
         FlashFileBrowserPresentationInput
     ) async -> FlashFileBrowserPresentationProjection
 
-    private let projector: Projector
+    private let projector: Projector?
+    private var preparedSource: FlashFileBrowserPresentationProjector.PreparedSource?
+    private var preparationKey: PreparationKey?
+    private(set) var preparationCount = 0
 
     init(
-        projector: @escaping Projector = {
-            FlashFileBrowserPresentationProjector.project($0)
-        }
+        projector: Projector? = nil
     ) {
         self.projector = projector
     }
 
-    fileprivate func project(
+    func project(
         _ input: FlashFileBrowserPresentationInput
     ) async -> FlashFileBrowserPresentationProjection? {
         guard !Task.isCancelled else { return nil }
-        let projection = await projector(input)
+        let projection: FlashFileBrowserPresentationProjection
+        if let projector {
+            projection = await projector(input)
+        } else {
+            let key = PreparationKey(
+                sourceRevision: input.sourceRevision,
+                directoryPath: input.directoryPath,
+                sort: input.sort,
+                localeIdentifier: Locale.current.identifier
+            )
+            if key != preparationKey || preparedSource == nil {
+                preparedSource = FlashFileBrowserPresentationProjector.prepare(input)
+                preparationKey = key
+                preparationCount += 1
+            }
+            guard let preparedSource else { return nil }
+            projection = FlashFileBrowserPresentationProjector.project(
+                input,
+                preparedSource: preparedSource
+            )
+        }
         guard !Task.isCancelled else { return nil }
         return projection
+    }
+
+    private struct PreparationKey: Equatable {
+        let sourceRevision: UInt
+        let directoryPath: String?
+        let sort: FlashFileBrowserPresentationSort
+        let localeIdentifier: String
     }
 }
 
@@ -221,6 +275,7 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     var pendingProjectionCount: Int { pendingProjection == nil ? 0 : 1 }
 
     private var input: FlashFileBrowserPresentationInput
+    private var lastSourceRevision: UInt?
     private var generation = FlashFileBrowserProjectionGeneration()
     private var debounceTask: Task<Void, Never>?
     private var projectionTask: Task<Void, Never>?
@@ -252,14 +307,17 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
         pendingProjection?.completion?(nil)
     }
 
-    func setSource(items: [FlashFileBrowserItem], directory: URL?) {
+    func setSource(
+        items: [FlashFileBrowserItem],
+        directory: URL?,
+        sourceRevision: UInt? = nil
+    ) {
         let directoryPath = normalizedDirectoryPath(directory)
         if input.directoryPath != directoryPath {
             input.revealedItemID = nil
             clearSnapshotIfNeeded()
         }
-        input.items = items
-        input.directoryPath = directoryPath
+        installSource(items, directoryPath: directoryPath, sourceRevision: sourceRevision)
         scheduleImmediateProjection()
     }
 
@@ -271,6 +329,8 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
         guard input.directoryPath != directoryPath else { return }
         input.directoryPath = directoryPath
         input.items = []
+        input.sourceRevision &+= 1
+        lastSourceRevision = nil
         input.revealedItemID = nil
         clearSnapshotIfNeeded()
         scheduleImmediateProjection()
@@ -307,14 +367,14 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     func presentRevealedItem(
         _ itemID: FlashFileBrowserItem.ID,
         items: [FlashFileBrowserItem],
-        directory: URL?
+        directory: URL?,
+        sourceRevision: UInt? = nil
     ) async -> FlashFileBrowserPresentationSnapshot? {
         let directoryPath = normalizedDirectoryPath(directory)
         if input.directoryPath != directoryPath {
             clearSnapshotIfNeeded()
         }
-        input.items = items
-        input.directoryPath = directoryPath
+        installSource(items, directoryPath: directoryPath, sourceRevision: sourceRevision)
         input.revealedItemID = itemID
         let requestGeneration = beginRequest()
 
@@ -338,6 +398,20 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
 
     private func normalizedDirectoryPath(_ directory: URL?) -> String? {
         directory.map { FlashFileBrowserPathPolicy.standardized($0).path }
+    }
+
+    private func installSource(
+        _ items: [FlashFileBrowserItem],
+        directoryPath: String?,
+        sourceRevision: UInt?
+    ) {
+        if sourceRevision == nil || sourceRevision != lastSourceRevision ||
+            directoryPath != input.directoryPath {
+            input.sourceRevision &+= 1
+        }
+        input.items = items
+        input.directoryPath = directoryPath
+        lastSourceRevision = sourceRevision
     }
 
     private func clearSnapshotIfNeeded() {

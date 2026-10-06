@@ -18,6 +18,7 @@ final class FlashFileBrowserSessionState: ObservableObject {
     @Published private(set) var isSelectedSession: Bool
 
     private var terminalWorkingDirectoryURL: URL?
+    private var hasDeferredTerminalDirectoryUpdate = false
 
     init(
         sessionID: SessionWorkspace.SessionID,
@@ -37,10 +38,12 @@ final class FlashFileBrowserSessionState: ObservableObject {
         guard terminalWorkingDirectoryURL != directory else { return }
         terminalWorkingDirectoryURL = directory
 
-        // A reveal explicitly owns the browser directory until it is handled.
-        // Once acknowledged, the revealed directory remains stable until a
-        // genuinely newer terminal CWD/focus update arrives.
-        guard revealRequest == nil else { return }
+        // Finish the current reveal before rebinding its filesystem root,
+        // then apply the latest terminal update received during that reveal.
+        guard revealRequest == nil else {
+            hasDeferredTerminalDirectoryUpdate = true
+            return
+        }
         workingDirectoryURL = directory
     }
 
@@ -65,6 +68,7 @@ final class FlashFileBrowserSessionState: ObservableObject {
             lexicalURL: lexicalURL,
             workingDirectoryURL: workingDirectoryURL
         )
+        hasDeferredTerminalDirectoryUpdate = false
         revealRequest = request
         self.workingDirectoryURL = request.workingDirectoryURL
             ?? terminalWorkingDirectoryURL
@@ -73,6 +77,9 @@ final class FlashFileBrowserSessionState: ObservableObject {
     func acknowledgeRevealRequest(_ requestID: UUID) {
         guard revealRequest?.id == requestID else { return }
         revealRequest = nil
+        guard hasDeferredTerminalDirectoryUpdate else { return }
+        hasDeferredTerminalDirectoryUpdate = false
+        workingDirectoryURL = terminalWorkingDirectoryURL
     }
 
     private static func normalized(_ directory: URL?) -> URL? {

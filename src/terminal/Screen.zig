@@ -1083,8 +1083,21 @@ pub fn cursorScrollAbove(self: *Screen) !void {
     //  lot cheaper in 99% of cases.
 
     const old_pin = self.cursor.page_pin.*;
-    if (try self.pages.grow()) |new_node| {
-        try self.cursorScrollAboveRotate(new_node);
+    const new_node = try self.pages.grow();
+    // A blank row was appended. Content below the cursor moves down into it;
+    // rows at or above the cursor remain at their physical content location.
+    var first_moved = self.cursor.page_pin.down(1).?;
+    first_moved.x = 0;
+    const last_moved = self.pages.getBottomRight(.active).?.up(1).?;
+    for (self.pages.tracked_pins.keys()) |p| {
+        if (p == self.pages.viewport_pin or !p.invalidate_on_delete or p.garbage or
+            !p.isBetween(first_moved, last_moved)) continue;
+        const moved = p.down(1).?;
+        p.node = moved.node;
+        p.y = moved.y;
+    }
+    if (new_node) |node| {
+        try self.cursorScrollAboveRotate(node);
     } else {
         // In this case, it means grow() didn't allocate a new page.
 
@@ -1282,6 +1295,7 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
     // installed, so the node is known to be resident here.
     const page: *Page = pin.node.pageAssumeResident();
     const rows = page.rows.ptr(page.memory.ptr)[pin.y - limit ..][0 .. limit + 1];
+    self.pages.invalidateContentPins(pin.node, pin.y - limit, pin.y - limit + 1);
 
     // Clear the erased (top) row.
     {

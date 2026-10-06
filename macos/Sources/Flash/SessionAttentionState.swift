@@ -13,13 +13,13 @@ struct SessionAttentionSummary: Equatable {
 /// Time and visibility come from the caller so this state has no UI or timer
 /// dependencies and can be reconciled before handling asynchronous callbacks.
 struct SessionAttentionState {
-    private enum Completion {
+    private enum Completion: Equatable {
         case none
         case pending(deadline: TimeInterval)
         case unread
     }
 
-    private struct SurfaceState {
+    private struct SurfaceState: Equatable {
         var tool: TerminalSessionTool
         var armed = false
         var approval = false
@@ -36,17 +36,32 @@ struct SessionAttentionState {
     private let completionDelay: TimeInterval
     private var owners: [UUID: UUID] = [:]
     private var surfaces: [UUID: SurfaceState] = [:]
+    private var pendingCompletions: [UUID: TimeInterval] = [:]
+    private(set) var revision: UInt = 0
+
+    struct Projection {
+        let sessionSummaries: [UUID: SessionAttentionSummary]
+        let nextDeadline: TimeInterval?
+
+        var count: Int { sessionSummaries.count }
+    }
 
     init(completionDelay: TimeInterval = 1.0) {
         precondition(completionDelay.isFinite && completionDelay >= 0)
         self.completionDelay = completionDelay
     }
 
-    var count: Int { sessionSummaries.count }
+    var count: Int { projection.count }
 
     /// Excludes delayed completions and sessions that no longer need attention.
     /// Multiple panes contribute reasons, not additional session counts.
     var sessionSummaries: [UUID: SessionAttentionSummary] {
+        projection.sessionSummaries
+    }
+
+    /// Summaries, count, and the deadline describe one state revision. A caller
+    /// can reuse this value unless a synchronous consumer changes the state.
+    var projection: Projection {
         var sessions: [UUID: SessionAttentionSummary] = [:]
         for (surfaceID, state) in surfaces where state.needsAttention {
             guard let owner = owners[surfaceID] else { continue }
@@ -55,21 +70,21 @@ struct SessionAttentionState {
             summary.needsInput = summary.needsInput || state.approval
             sessions[owner] = summary
         }
-        return sessions
+        return Projection(sessionSummaries: sessions, nextDeadline: nextDeadline)
     }
 
     var nextDeadline: TimeInterval? {
-        surfaces.values.compactMap { state in
-            if case .pending(let deadline) = state.completion { return deadline }
-            return nil
-        }.min()
+        pendingCompletions.values.min()
     }
 
     /// A pane keeps its round and unread state when it moves between sessions.
     /// Removed panes lose their state, including any pending completion timer.
     mutating func reconcile(owners: [UUID: UUID]) {
+        guard self.owners != owners else { return }
         self.owners = owners
         surfaces = surfaces.filter { owners[$0.key] != nil }
+        pendingCompletions = pendingCompletions.filter { owners[$0.key] != nil }
+        revision &+= 1
     }
 
     mutating func update(
@@ -84,7 +99,10 @@ struct SessionAttentionState {
         defer { advance(to: now) }
 
         guard tool == .codex || tool == .claudeCode else {
-            surfaces.removeValue(forKey: surfaceID)
+            if surfaces.removeValue(forKey: surfaceID) != nil {
+                pendingCompletions.removeValue(forKey: surfaceID)
+                revision &+= 1
+            }
             return
         }
 
@@ -119,7 +137,7 @@ struct SessionAttentionState {
             state.completion = .none
         }
 
-        surfaces[surfaceID] = state
+        setState(state, for: surfaceID)
     }
 
     /// Acknowledges this pane's completion only. Approval still requires the
@@ -127,14 +145,27 @@ struct SessionAttentionState {
     mutating func markViewed(surfaceID: UUID) {
         guard var state = surfaces[surfaceID] else { return }
         state.completion = .none
-        surfaces[surfaceID] = state
+        setState(state, for: surfaceID)
     }
 
     mutating func advance(to now: TimeInterval) {
-        for (surfaceID, var state) in surfaces {
-            guard case .pending(let deadline) = state.completion, deadline <= now else { continue }
+        // Most live agent panes have no pending completion. Do not walk every
+        // pane again for each ordinary title/progress event.
+        for (surfaceID, deadline) in pendingCompletions where deadline <= now {
+            guard var state = surfaces[surfaceID] else { continue }
             state.completion = .unread
-            surfaces[surfaceID] = state
+            setState(state, for: surfaceID)
         }
+    }
+
+    private mutating func setState(_ state: SurfaceState, for surfaceID: UUID) {
+        guard surfaces[surfaceID] != state else { return }
+        surfaces[surfaceID] = state
+        if case .pending(let deadline) = state.completion {
+            pendingCompletions[surfaceID] = deadline
+        } else {
+            pendingCompletions.removeValue(forKey: surfaceID)
+        }
+        revision &+= 1
     }
 }

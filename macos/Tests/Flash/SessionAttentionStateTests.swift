@@ -373,6 +373,34 @@ struct SessionAttentionStateTests {
         #expect(state.nextDeadline == nil)
     }
 
+    @Test func projectionRevisionChangesOnlyWhenAttentionOrOwnershipChanges() {
+        let id = UUID()
+        let originalOwner = UUID()
+        let movedOwner = UUID()
+        var state = makeState(surface: id, session: originalOwner)
+        state.update(surfaceID: id, tool: .codex, status: .paused, isViewed: false, now: 0)
+        let pausedRevision = state.revision
+        let paused = state.projection
+        #expect(paused.count == 1)
+        #expect(paused.sessionSummaries == [originalOwner: .init(needsInput: true)])
+        #expect(paused.nextDeadline == nil)
+        state.update(surfaceID: id, tool: .codex, status: .paused, isViewed: false, now: 1)
+        state.markViewed(surfaceID: id)
+        state.advance(to: 2)
+        #expect(state.revision == pausedRevision)
+
+        state.reconcile(owners: [id: movedOwner])
+        #expect(state.revision != pausedRevision)
+        #expect(state.projection.sessionSummaries == [movedOwner: .init(needsInput: true)])
+        state.update(surfaceID: id, tool: .codex, status: .active, isViewed: false, now: 3)
+        state.update(surfaceID: id, tool: .codex, status: .completed, isViewed: false, now: 4)
+        #expect(state.projection.count == 0)
+        #expect(state.projection.nextDeadline == 5)
+        state.advance(to: 5)
+        #expect(state.projection.count == 1)
+        #expect(state.projection.nextDeadline == nil)
+    }
+
     private func makeState(surface: UUID, session: UUID = UUID()) -> SessionAttentionState {
         var state = SessionAttentionState()
         state.reconcile(owners: [surface: session])

@@ -3,6 +3,49 @@ import Foundation
 import Testing
 @testable import Ghostty
 
+struct SessionVisibleContentsAnalysisCacheTests {
+    @Test func consumersShareAnalysisAndChangedTextOrToolIsReanalyzed() {
+        let cache = SessionVisibleContentsAnalysisCache()
+        let surfaceID = UUID()
+        var analysisCount = 0
+        let analyze: (TerminalSessionTool, String) -> TerminalSessionVisibleContentsAnalysis = { tool, text in
+            analysisCount += 1
+            return TerminalSessionVisibleContentsAnalyzer.analyze(tool: tool, visibleContents: text)
+        }
+        let text = "❯ Explain this function\nClaude needs your permission"
+        let first = cache.analyze(surfaceID: surfaceID, tool: .claudeCode, contents: text, using: analyze)
+        let second = cache.analyze(surfaceID: surfaceID, tool: .claudeCode, contents: text, using: analyze)
+        #expect(first == second)
+        #expect(first.requiresUserInput)
+        #expect(analysisCount == 1)
+        let resumed = cache.analyze(
+            surfaceID: surfaceID, tool: .claudeCode, contents: "❯ Explain this function\nDone", using: analyze
+        )
+        #expect(!resumed.requiresUserInput)
+        #expect(analysisCount == 2)
+        _ = cache.analyze(surfaceID: surfaceID, tool: .codex, contents: text, using: analyze)
+        #expect(analysisCount == 3)
+    }
+
+    @Test func distinctSurfacesAndEvictedEntriesRequireFreshAnalysis() {
+        let cache = SessionVisibleContentsAnalysisCache(capacity: 2)
+        let first = UUID()
+        let second = UUID()
+        let third = UUID()
+        var analysisCount = 0
+        let analyze: (TerminalSessionTool, String) -> TerminalSessionVisibleContentsAnalysis = { tool, text in
+            analysisCount += 1
+            return TerminalSessionVisibleContentsAnalyzer.analyze(tool: tool, visibleContents: text)
+        }
+        for id in [first, second, first, third, first] {
+            _ = cache.analyze(surfaceID: id, tool: .codex, contents: "› hello", using: analyze)
+        }
+        #expect(analysisCount == 3)
+        _ = cache.analyze(surfaceID: second, tool: .codex, contents: "› hello", using: analyze)
+        #expect(analysisCount == 4)
+    }
+}
+
 struct SessionAttentionMetadataPollingTests {
     @Test func attentionKeepsHiddenSessionsAtBackgroundCadence() {
         for isSelected in [false, true] {

@@ -3,740 +3,397 @@ import Testing
 
 @Suite
 struct FlashSurfaceNavigationPolicyTests {
-    @Test func navigationActionsEncodeCoreBindingNames() {
-        #expect(
-            FlashSurfaceNavigationAction.scrollToBottom.bindingAction ==
-                "scroll_to_bottom"
-        )
-        #expect(
-            FlashSurfaceNavigationAction.scrollToRow(90).bindingAction ==
-                "scroll_to_row:90"
-        )
-        #expect(
-            FlashSurfaceNavigationAction.scrollToRow(UInt64.max).bindingAction ==
-                "scroll_to_row:\(UInt64.max)"
+    @MainActor
+    private final class BookmarkSource: FlashSurfaceBookmarkSource {
+        var currentRow: UInt64 = 0
+        var nextID: UInt64 = 1
+        var failsCreation = false
+        var creationResolution: FlashSurfaceBookmarkResolution?
+        var resolutions: [UInt64: FlashSurfaceBookmarkResolution] = [:]
+        var createCount = 0
+        var resolveCount = 0
+        var scrollCount = 0
+        var released: [UInt64] = []
+
+        func createBookmark() -> UInt64 {
+            createCount += 1
+            guard !failsCreation else { return 0 }
+            let id = nextID
+            nextID += 1
+            resolutions[id] = creationResolution ?? .valid(row: currentRow)
+            return id
+        }
+
+        func resolveBookmark(_ bookmarkID: UInt64) -> FlashSurfaceBookmarkResolution {
+            resolveCount += 1
+            return resolutions[bookmarkID] ?? .invalid
+        }
+
+        func scrollToBookmark(_ bookmarkID: UInt64) -> Bool {
+            scrollCount += 1
+            guard case .valid(let row) = resolutions[bookmarkID] else { return false }
+            currentRow = row
+            return true
+        }
+
+        func releaseBookmark(_ bookmarkID: UInt64) {
+            released.append(bookmarkID)
+            resolutions[bookmarkID] = nil
+        }
+    }
+
+    private func snapshot(
+        total: UInt64 = 100,
+        length: UInt64 = 24,
+        offset: UInt64 = 20
+    ) -> FlashSurfaceNavigationSnapshot {
+        FlashSurfaceNavigationSnapshot(
+            history: FlashSurfaceHistoryShape(total: total, length: length),
+            offset: offset
         )
     }
 
-    @Test func hidesWhenThereIsNoScrollableHistory() {
-        #expect(
-            !FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: 24,
-                offset: 0,
-                length: 24
-            )
-        )
-        #expect(
-            !FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: 12,
-                offset: 0,
-                length: 24
-            )
-        )
-        #expect(
-            !FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: 12,
-                offset: 0,
-                length: 0
-            )
-        )
+    @Test func navigationActionEncodesCoreBindingName() {
+        #expect(FlashSurfaceNavigationAction.scrollToBottom.bindingAction == "scroll_to_bottom")
     }
 
-    @Test func showsOnlyWhenTheViewportIsAboveTheBottom() {
-        #expect(
-            FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: 100,
-                offset: 75,
-                length: 24
-            )
-        )
-        #expect(
-            !FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: 100,
-                offset: 76,
-                length: 24
-            )
-        )
+    @Test(arguments: [
+        (UInt64(24), UInt64(0), UInt64(24), false),
+        (12, 0, 24, false),
+        (12, 0, 0, false),
+        (100, 75, 24, true),
+        (100, 76, 24, false),
+        (100, 100, 24, false),
+        (UInt64.max, 0, 1, true),
+        (UInt64.max, UInt64.max - 1, 1, false),
+    ])
+    func scrollToBottomAvailability(
+        total: UInt64,
+        offset: UInt64,
+        length: UInt64,
+        enabled: Bool
+    ) {
+        #expect(FlashSurfaceNavigationPolicy.isScrollToBottomEnabled(
+            total: total,
+            offset: offset,
+            length: length
+        ) == enabled)
     }
 
     @Test func historyReportsItsExactBottomOffset() {
-        #expect(
-            FlashSurfaceHistoryShape(total: 100, length: 24).bottomOffset == 76
-        )
-        #expect(
-            FlashSurfaceHistoryShape(total: 24, length: 24).bottomOffset == 0
-        )
-        #expect(
-            FlashSurfaceHistoryShape(total: 12, length: 24).bottomOffset == nil
-        )
-        #expect(
-            FlashSurfaceHistoryShape(total: 12, length: 0).bottomOffset == nil
-        )
+        #expect(FlashSurfaceHistoryShape(total: 100, length: 24).bottomOffset == 76)
+        #expect(FlashSurfaceHistoryShape(total: 24, length: 24).bottomOffset == 0)
+        #expect(FlashSurfaceHistoryShape(total: 12, length: 24).bottomOffset == nil)
+        #expect(FlashSurfaceHistoryShape(total: 12, length: 0).bottomOffset == nil)
     }
 
-    @Test func hidesForAnOffsetBeyondTheBottom() {
-        #expect(
-            !FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: 100,
-                offset: 100,
-                length: 24
-            )
-        )
-    }
+    @Test func liveViewportIsPinnableBeforeScrollbackExists() {
+        let live = snapshot(total: 24, offset: 0).presentation
+        #expect(live.isPinningAvailable)
+        #expect(!live.isScrollToBottomEnabled)
 
-    @Test func handlesMaximumValuesWithoutOverflow() {
-        #expect(
-            FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: UInt64.max,
-                offset: 0,
-                length: 1
-            )
-        )
-        #expect(
-            !FlashSurfaceNavigationPolicy.isScrollToBottomVisible(
-                total: UInt64.max,
-                offset: UInt64.max - 1,
-                length: 1
-            )
-        )
-    }
+        let bottom = snapshot(offset: 76).presentation
+        #expect(bottom.isPinningAvailable)
+        #expect(!bottom.isScrollToBottomEnabled)
 
-    @Test func presentationEnablesPinsOnlyForScrollableHistory() {
-        let empty = FlashSurfaceNavigationPresentation(
-            history: FlashSurfaceHistoryShape(total: 24, length: 24),
-            offset: 0
-        )
-        #expect(!empty.isPinningAvailable)
-        #expect(!empty.isScrollToBottomVisible)
-
-        let history = FlashSurfaceNavigationPresentation(
-            history: FlashSurfaceHistoryShape(total: 100, length: 24),
-            offset: 40
-        )
+        let history = snapshot().presentation
         #expect(history.isPinningAvailable)
-        #expect(history.isScrollToBottomVisible)
+        #expect(history.isScrollToBottomEnabled)
 
-        let activeArea = FlashSurfaceNavigationPresentation(
-            history: FlashSurfaceHistoryShape(total: 100, length: 24),
-            offset: 76
-        )
-        #expect(!activeArea.isPinningAvailable)
-        #expect(!activeArea.isScrollToBottomVisible)
+        #expect(!FlashSurfaceNavigationSnapshot.empty.presentation.isPinningAvailable)
+        #expect(!snapshot(offset: 77).presentation.isPinningAvailable)
+        #expect(!snapshot(total: 12).presentation.isPinningAvailable)
     }
 
-    @Test func scrollbarUpdateCombinesPresentationAndPinInvalidation() {
-        let initial = FlashSurfaceHistoryShape(total: 100, length: 24)
-        var accumulator = FlashSurfaceNavigationUpdateAccumulator(
-            initialHistory: initial
-        )
-
-        let normalGrowth = accumulator.update(
-            history: FlashSurfaceHistoryShape(total: 120, length: 24),
-            offset: 96
-        )
-        #expect(!normalGrowth.invalidatesPins)
-        #expect(!normalGrowth.presentation.isScrollToBottomVisible)
-        #expect(!normalGrowth.presentation.isPinningAvailable)
-
-        let historyReset = accumulator.update(
-            history: FlashSurfaceHistoryShape(total: 90, length: 24),
-            offset: 20
-        )
-        #expect(historyReset.invalidatesPins)
-        #expect(historyReset.presentation.isScrollToBottomVisible)
-
-        let resize = accumulator.update(
-            history: FlashSurfaceHistoryShape(total: 90, length: 30),
-            offset: 20
-        )
-        #expect(resize.invalidatesPins)
-    }
-
-    @Test func firstScrollbarUpdateDoesNotInvalidatePins() {
-        var accumulator = FlashSurfaceNavigationUpdateAccumulator(
-            initialHistory: nil
-        )
-
-        let update = accumulator.update(
-            history: FlashSurfaceHistoryShape(total: 100, length: 24),
-            offset: 10
-        )
-        #expect(!update.invalidatesPins)
-        #expect(update.presentation.isScrollToBottomVisible)
-    }
-
-    @Test func coalescedPruneAndGrowthInvalidatesPinsByContentIdentity() {
-        let before = FlashSurfaceHistoryShape(
-            total: 120,
-            length: 24,
-            contentGeneration: 7
-        )
-        var accumulator = FlashSurfaceNavigationUpdateAccumulator(
-            initialHistory: before
-        )
-
-        // A full history page was pruned and equal new output arrived between
-        // UI samples. Geometry is identical, but the same row no longer names
-        // the same terminal content.
-        let update = accumulator.update(
-            history: FlashSurfaceHistoryShape(
-                total: 120,
-                length: 24,
-                contentGeneration: 8
-            ),
-            offset: 96
-        )
-
-        #expect(update.invalidatesPins)
-        #expect(update.snapshot.history.total == before.total)
-        #expect(update.snapshot.history.length == before.length)
-    }
-
-    @Test func frameCoalescingKeepsLatestSnapshotAndAnyInvalidation() {
-        var accumulator = FlashSurfaceNavigationUpdateAccumulator(
-            initialHistory: FlashSurfaceHistoryShape(
-                total: 100,
-                length: 24
-            )
-        )
-
-        let update = accumulator.coalescing([
-            // A short-lived reset would be lost if a latest-only throttle
-            // discarded this intermediate sample.
-            FlashSurfaceNavigationSample(
-                history: FlashSurfaceHistoryShape(total: 80, length: 24),
-                offset: 10
-            ),
-            FlashSurfaceNavigationSample(
-                history: FlashSurfaceHistoryShape(total: 100, length: 24),
-                offset: 76
-            ),
-        ])
-
-        #expect(update?.invalidatesPins == true)
-        #expect(update?.snapshot.history.total == 100)
-        #expect(update?.snapshot.offset == 76)
-        #expect(accumulator.coalescing([]) == nil)
-    }
-
-    @Test func pinlessGeometryBurstNeverFetchesCoreSnapshot() {
-        let cachedHistory = FlashSurfaceHistoryShape(
-            total: 20_000,
-            length: 24,
-            contentGeneration: 41,
-            screenIdentity: 7
-        )
-        var fetchCount = 0
-        var latest: FlashSurfaceNavigationResolvedSample?
-
-        for rawOffset in 0..<10_000 {
-            latest = FlashSurfaceNavigationSampleResolver.resolve(
-                geometry: FlashSurfaceScrollbarGeometry(
-                    total: 20_000,
-                    offset: UInt64(rawOffset),
-                    length: 24
-                ),
-                cachedHistory: cachedHistory,
-                requiresHistoryIdentity: false,
-                fetchSnapshot: {
-                    fetchCount += 1
-                    return .empty
-                }
-            )
-        }
-
-        #expect(fetchCount == 0)
-        #expect(latest?.identitySource == .cached)
-        #expect(latest?.sample.offset == 9_999)
-        #expect(latest?.sample.history.contentGeneration == 41)
-        #expect(latest?.sample.history.screenIdentity == 7)
-    }
-
-    @Test func activePinRefreshDetectsEqualGeometryIdentityChange() {
-        let previousHistory = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 24,
-            contentGeneration: 7,
-            screenIdentity: 2
-        )
-        let refreshedSnapshot = FlashSurfaceNavigationSnapshot(
-            history: FlashSurfaceHistoryShape(
-                total: 100,
-                length: 24,
-                contentGeneration: 8,
-                screenIdentity: 2
-            ),
-            offset: 20
-        )
-        var fetchCount = 0
-
-        let resolved = FlashSurfaceNavigationSampleResolver.resolve(
-            geometry: FlashSurfaceScrollbarGeometry(
-                total: 100,
-                offset: 20,
-                length: 24
-            ),
-            cachedHistory: previousHistory,
-            requiresHistoryIdentity: true,
-            fetchSnapshot: {
-                fetchCount += 1
-                return refreshedSnapshot
-            }
-        )
-        var accumulator = FlashSurfaceNavigationUpdateAccumulator(
-            initialHistory: previousHistory
-        )
-        let update = accumulator.update(
-            history: resolved.sample.history,
-            offset: resolved.sample.offset
-        )
-
-        #expect(fetchCount == 1)
-        #expect(resolved.identitySource == .authoritative)
-        #expect(resolved.sample.snapshot == refreshedSnapshot)
-        #expect(update.invalidatesPins)
-    }
-
-    @Test func pinSlotsAreStableAndReuseTheLowestAvailableNumber() {
-        let history = FlashSurfaceHistoryShape(total: 100, length: 10)
+    @Test func pinSlotsStayStableAndReuseTheLowestAvailableNumber() {
         var state = FlashSurfacePinState()
-
         for number in 1...FlashSurfacePinState.maximumCount {
-            let row = UInt64(number * 10)
-            #expect(
-                state.add(row: row, within: history) ==
-                    .added(FlashSurfacePin(number: number, row: row))
-            )
+            #expect(state.add(bookmarkID: UInt64(number)) == .added(
+                FlashSurfacePin(number: number, bookmarkID: UInt64(number), isAvailable: true)
+            ))
         }
-
         #expect(!state.canAddPin)
-        #expect(state.add(row: 70, within: history) == .full)
-        #expect(state.pins.map(\.number) == [1, 2, 3, 4, 5])
-
-        let removed = state.remove(number: 2)
-        #expect(removed)
+        #expect(state.add(bookmarkID: 6) == .full)
+        #expect(state.remove(number: 2)?.bookmarkID == 2)
         #expect(state.pins.map(\.number) == [1, 3, 4, 5])
-        #expect(
-            state.add(row: 70, within: history) ==
-                .added(FlashSurfacePin(number: 2, row: 70))
-        )
+        #expect(state.add(bookmarkID: 6) == .added(
+            FlashSurfacePin(number: 2, bookmarkID: 6, isAvailable: true)
+        ))
         #expect(state.pins.map(\.number) == [1, 2, 3, 4, 5])
     }
 
-    @Test func duplicateAndUnavailablePinsDoNotChangeState() {
-        let history = FlashSurfaceHistoryShape(total: 100, length: 10)
+    @Test func duplicateAndInvalidHandlesDoNotChangeSlots() {
         var state = FlashSurfacePinState()
-
-        #expect(
-            state.add(row: 25, within: history) ==
-                .added(FlashSurfacePin(number: 1, row: 25))
-        )
-        #expect(
-            state.add(row: 25, within: history) ==
-                .duplicate(FlashSurfacePin(number: 1, row: 25))
-        )
-        #expect(
-            state.add(
-                row: 0,
-                within: FlashSurfaceHistoryShape(total: 24, length: 24)
-            ) == .unavailable
-        )
-        #expect(state.pins == [FlashSurfacePin(number: 1, row: 25)])
-    }
-
-    @Test func targetRowsNeverClampToDifferentContent() {
-        let initialHistory = FlashSurfaceHistoryShape(total: 100, length: 10)
-        var state = FlashSurfacePinState()
-        _ = state.add(row: 89, within: initialHistory)
-
-        #expect(state.targetRow(for: 1, within: initialHistory) == 89)
-        #expect(
-            state.targetRow(
-                for: 1,
-                within: FlashSurfaceHistoryShape(total: 80, length: 10)
-            ) == nil
-        )
-        #expect(state.targetRow(for: 2, within: initialHistory) == nil)
-    }
-
-    @Test func pinTargetsRequireTheSameContentGeneration() {
-        let original = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 10,
-            contentGeneration: 41
-        )
-        var state = FlashSurfacePinState()
-
-        #expect(
-            state.add(row: 40, within: original) ==
-                .added(FlashSurfacePin(
-                    number: 1,
-                    row: 40,
-                    contentGeneration: 41
-                ))
-        )
-        #expect(state.targetRow(for: 1, within: original) == 40)
-        #expect(
-            state.targetRow(
-                for: 1,
-                within: FlashSurfaceHistoryShape(
-                    total: 100,
-                    length: 10,
-                    contentGeneration: 42
-                )
-            ) == nil
-        )
-    }
-
-    @Test func equalGeometryAcrossScreensInvalidatesPinIdentity() {
-        let primary = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 10,
-            contentGeneration: 4,
-            screenIdentity: 0
-        )
-        let alternate = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 10,
-            contentGeneration: 4,
-            screenIdentity: 1
-        )
-        var state = FlashSurfacePinState()
-        _ = state.add(row: 40, within: primary)
-
-        #expect(
-            FlashSurfaceHistoryShape.shouldInvalidatePins(
-                previous: primary,
-                current: alternate
-            )
-        )
-        #expect(state.targetRow(for: 1, within: alternate) == nil)
-    }
-
-    @Test func historyInvalidationDetectsResizeAndReset() {
-        let initial = FlashSurfaceHistoryShape(total: 100, length: 24)
-
-        #expect(
-            !FlashSurfaceHistoryShape.shouldInvalidatePins(
-                previous: initial,
-                current: FlashSurfaceHistoryShape(total: 120, length: 24)
-            )
-        )
-        #expect(
-            FlashSurfaceHistoryShape.shouldInvalidatePins(
-                previous: initial,
-                current: FlashSurfaceHistoryShape(total: 90, length: 24)
-            )
-        )
-        #expect(
-            FlashSurfaceHistoryShape.shouldInvalidatePins(
-                previous: initial,
-                current: FlashSurfaceHistoryShape(total: 100, length: 30)
-            )
-        )
-    }
-
-    @Test func pinBoundariesDoNotOverflow() {
-        let maximumHistory = FlashSurfaceHistoryShape(
-            total: UInt64.max,
-            length: 1
-        )
-
-        #expect(maximumHistory.containsHistoryOffset(UInt64.max - 2))
-        #expect(!maximumHistory.containsHistoryOffset(UInt64.max - 1))
-        #expect(!maximumHistory.containsHistoryOffset(UInt64.max))
-        #expect(
-            !FlashSurfaceHistoryShape(total: 1, length: 0)
-                .containsHistoryOffset(0)
-        )
-    }
-
-    @Test func pinsRejectTheActiveAreaBoundary() {
-        let history = FlashSurfaceHistoryShape(total: 100, length: 24)
-        var state = FlashSurfacePinState()
-
-        #expect(
-            state.add(row: 75, within: history) ==
-                .added(FlashSurfacePin(number: 1, row: 75))
-        )
-        #expect(state.add(row: 76, within: history) == .unavailable)
-        #expect(state.targetRow(for: 1, within: history) == 75)
-    }
-
-    @Test @MainActor func gridSizeChangesClearPins() {
-        let model = FlashSurfaceNavigationModel()
-        let history = FlashSurfaceHistoryShape(total: 100, length: 10)
-
-        model.updateGridSize(FlashSurfaceGridSize(columns: 80, rows: 24))
-        _ = model.addPin(row: 20, within: history)
-        model.updateGridSize(FlashSurfaceGridSize(columns: 80, rows: 24))
-        #expect(model.pins.count == 1)
-
-        model.updateGridSize(FlashSurfaceGridSize(columns: 81, rows: 24))
-        #expect(model.pins.isEmpty)
+        #expect(state.add(bookmarkID: 0) == .unavailable)
+        let pin = FlashSurfacePin(number: 1, bookmarkID: 9, isAvailable: true)
+        #expect(state.add(bookmarkID: 9) == .added(pin))
+        #expect(state.add(bookmarkID: 9) == .duplicate(pin))
+        #expect(state.remove(number: 2) == nil)
+        #expect(state.pins == [pin])
     }
 
     @Test @MainActor func idleNavigationModelSchedulesNoFrameDrain() {
-        var scheduledDrains: [FlashSurfaceNavigationModel.FrameDrain] = []
-        _ = FlashSurfaceNavigationModel { drain in
-            scheduledDrains.append(drain)
-        }
-
-        #expect(scheduledDrains.isEmpty)
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        _ = FlashSurfaceNavigationModel { drains.append($0) }
+        #expect(drains.isEmpty)
     }
 
-    @Test @MainActor func scrollbarBurstSchedulesOnlyOneFrameDrain() {
-        var scheduledDrains: [FlashSurfaceNavigationModel.FrameDrain] = []
-        let model = FlashSurfaceNavigationModel { drain in
-            scheduledDrains.append(drain)
+    @Test @MainActor func pinlessGeometryBurstDoesNotQueryTheCore() {
+        let source = BookmarkSource()
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
+        for offset in 0..<10_000 {
+            model.enqueue(snapshot(total: 20_000, offset: UInt64(offset)))
         }
-        let history = FlashSurfaceHistoryShape(total: 100, length: 24)
-
-        model.enqueue(FlashSurfaceNavigationSample(history: history, offset: 10))
-        model.enqueue(FlashSurfaceNavigationSample(history: history, offset: 20))
-        model.enqueue(FlashSurfaceNavigationSample(history: history, offset: 30))
-
-        #expect(scheduledDrains.count == 1)
+        #expect(drains.count == 1)
+        #expect(source.resolveCount == 0)
+        drains.removeFirst()()
+        #expect(model.latestSnapshot.offset == 9_999)
+        #expect(source.resolveCount == 0)
+        #expect(drains.isEmpty)
     }
 
-    @Test @MainActor func frameDrainKeepsLatestSampleAndAnyInvalidation() {
-        var scheduledDrains: [FlashSurfaceNavigationModel.FrameDrain] = []
-        let model = FlashSurfaceNavigationModel { drain in
-            scheduledDrains.append(drain)
+    @Test @MainActor func scrollbarBurstValidatesPinsOnlyOncePerFrame() {
+        let source = BookmarkSource()
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
+        _ = model.addPin()
+        source.resolveCount = 0
+        for offset in 0..<100 {
+            model.enqueue(snapshot(total: 1_000, offset: UInt64(offset)))
         }
-        let initial = FlashSurfaceHistoryShape(total: 100, length: 24)
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: initial,
-            offset: 20
-        ))
-        _ = model.addPin(row: 20, within: initial)
-
-        model.enqueue(FlashSurfaceNavigationSample(
-            history: FlashSurfaceHistoryShape(total: 80, length: 24),
-            offset: 10
-        ))
-        model.enqueue(FlashSurfaceNavigationSample(
-            history: FlashSurfaceHistoryShape(total: 100, length: 24),
-            offset: 76
-        ))
-
-        #expect(scheduledDrains.count == 1)
-        #expect(model.latestSnapshot.offset == 20)
+        #expect(drains.count == 1)
+        #expect(source.resolveCount == 0)
+        drains.removeFirst()()
+        #expect(source.resolveCount == 1)
+        #expect(model.latestSnapshot.offset == 99)
         #expect(model.pins.count == 1)
-
-        scheduledDrains.removeFirst()()
-
-        #expect(model.latestSnapshot.history.total == 100)
-        #expect(model.latestSnapshot.offset == 76)
-        #expect(model.pins.isEmpty)
-        #expect(scheduledDrains.isEmpty)
     }
 
     @Test @MainActor func directSnapshotSupersedesPendingFrame() {
-        var scheduledDrains: [FlashSurfaceNavigationModel.FrameDrain] = []
-        let model = FlashSurfaceNavigationModel { drain in
-            scheduledDrains.append(drain)
-        }
-        let history = FlashSurfaceHistoryShape(total: 100, length: 24)
-
-        model.enqueue(FlashSurfaceNavigationSample(history: history, offset: 10))
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: history,
-            offset: 40
-        ))
-        scheduledDrains.removeFirst()()
-
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        let model = FlashSurfaceNavigationModel { drains.append($0) }
+        model.enqueue(snapshot(offset: 10))
+        model.setSnapshot(snapshot(offset: 40))
+        drains.removeFirst()()
         #expect(model.latestSnapshot.offset == 40)
     }
 
-    @Test @MainActor func pinCreationUsesImmediateCoreSnapshot() {
-        var scheduledDrains: [FlashSurfaceNavigationModel.FrameDrain] = []
-        let model = FlashSurfaceNavigationModel { drain in
-            scheduledDrains.append(drain)
-        }
-        let history = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 24,
-            contentGeneration: 7,
-            screenIdentity: 2
-        )
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: history,
-            offset: 20
-        ))
-        model.enqueue(FlashSurfaceNavigationSample(
-            history: history,
-            offset: 30
-        ))
+    @Test @MainActor func pinCreationUsesCoreViewportInsteadOfQueuedGeometry() {
+        let source = BookmarkSource()
+        source.currentRow = 40
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
+        model.setSnapshot(snapshot())
+        model.enqueue(snapshot(offset: 30))
 
-        let result = model.addPin(at: FlashSurfaceNavigationSnapshot(
-            history: history,
-            offset: 40
+        #expect(model.addPin() == .added(
+            FlashSurfacePin(number: 1, bookmarkID: 1, isAvailable: true)
         ))
-
-        #expect(result == .added(FlashSurfacePin(
-            number: 1,
-            row: 40,
-            contentGeneration: 7,
-            screenIdentity: 2
-        )))
-        #expect(model.latestSnapshot.offset == 40)
-        #expect(model.pins.first?.row == 40)
-        #expect(scheduledDrains.count == 1)
-
-        // The callback already scheduled by the stale sample must be harmless.
-        scheduledDrains.removeFirst()()
+        source.currentRow = 70
+        #expect(model.scrollToPin(number: 1))
+        #expect(source.currentRow == 40)
+        model.setSnapshot(snapshot(offset: 40))
+        drains.removeFirst()()
         #expect(model.latestSnapshot.offset == 40)
     }
 
-    @Test @MainActor func unavailableIdentityWithActivePinFailsClosed() {
-        var scheduledDrains: [FlashSurfaceNavigationModel.FrameDrain] = []
-        let model = FlashSurfaceNavigationModel { drain in
-            scheduledDrains.append(drain)
+    @Test @MainActor func duplicatePositionReleasesTheUnusedCoreHandle() {
+        let source = BookmarkSource()
+        source.currentRow = 40
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        let pin = FlashSurfacePin(number: 1, bookmarkID: 1, isAvailable: true)
+        #expect(model.addPin() == .added(pin))
+        #expect(model.addPin() == .duplicate(pin))
+        #expect(model.pins == [pin])
+        #expect(source.released == [2])
+        #expect(source.resolutions.count == 1)
+    }
+
+    @Test @MainActor func fullPinRailDoesNotAllocateAnotherHandle() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        for row in 0..<5 {
+            source.currentRow = UInt64(row)
+            _ = model.addPin()
         }
-        let history = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 24,
-            contentGeneration: 7,
-            screenIdentity: 2
-        )
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: history,
-            offset: 20
-        ))
-        _ = model.addPin(row: 20, within: history)
-
-        let resolved = FlashSurfaceNavigationSampleResolver.resolve(
-            geometry: FlashSurfaceScrollbarGeometry(
-                total: 100,
-                offset: 21,
-                length: 24
-            ),
-            cachedHistory: history,
-            requiresHistoryIdentity: true,
-            fetchSnapshot: { nil }
-        )
-        model.enqueue(resolved)
-
-        #expect(resolved.identitySource == .unavailable)
-        #expect(model.pins.isEmpty)
-        #expect(scheduledDrains.count == 1)
+        #expect(model.addPin() == .full)
+        #expect(source.createCount == 5)
+        #expect(model.pins.count == 5)
     }
 
-    @Test @MainActor func latestSnapshotDrivesPinCreationAndNavigation() {
-        let model = FlashSurfaceNavigationModel()
-        let history = FlashSurfaceHistoryShape(total: 100, length: 24)
-
-        model.apply(FlashSurfaceNavigationUpdate(
-            snapshot: FlashSurfaceNavigationSnapshot(
-                history: history,
-                offset: 20
-            ),
-            invalidatesPins: false
-        ))
-        #expect(model.presentation.isScrollToBottomVisible)
-        #expect(model.presentation.isPinningAvailable)
-        #expect(
-            model.addPin(
-                row: model.latestSnapshot.offset,
-                within: model.latestSnapshot.history
-            ) == .added(FlashSurfacePin(number: 1, row: 20))
-        )
-
-        // A later scrollbar sample changes the current viewport, while the pin
-        // keeps its original absolute target.
-        model.apply(FlashSurfaceNavigationUpdate(
-            snapshot: FlashSurfaceNavigationSnapshot(
-                history: history,
-                offset: 60
-            ),
-            invalidatesPins: false
-        ))
-        #expect(model.latestSnapshot.offset == 60)
-        #expect(model.targetRow(for: 1) == 20)
-
-        // A successful button action updates the same source immediately,
-        // rather than waiting for a second observer-owned cache.
-        model.updateCurrentOffset(20)
-        #expect(model.latestSnapshot.offset == 20)
-
-        model.removePin(number: 1)
-        #expect(model.pins.isEmpty)
-        #expect(model.targetRow(for: 1) == nil)
+    @Test @MainActor func failedCreationKeepsExistingPins() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        source.failsCreation = true
+        #expect(model.addPin() == .unavailable)
+        #expect(model.pins.count == 1)
+        #expect(source.released.isEmpty)
     }
 
-    @Test @MainActor func snapshotUpdateInvalidatesPinsOnHistoryReset() {
-        let model = FlashSurfaceNavigationModel()
-        let history = FlashSurfaceHistoryShape(total: 100, length: 24)
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: history,
-            offset: 20
-        ))
-        _ = model.addPin(row: 20, within: history)
-
-        model.apply(FlashSurfaceNavigationUpdate(
-            snapshot: FlashSurfaceNavigationSnapshot(
-                history: FlashSurfaceHistoryShape(total: 80, length: 24),
-                offset: 10
-            ),
-            invalidatesPins: true
-        ))
-
+    @Test @MainActor func immediatelyInvalidBookmarkIsReleased() {
+        let source = BookmarkSource()
+        source.creationResolution = .invalid
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        #expect(model.addPin() == .unavailable)
         #expect(model.pins.isEmpty)
-        #expect(model.latestSnapshot.offset == 10)
+        #expect(source.released == [1])
     }
 
-    @Test @MainActor func directSnapshotRefreshClearsPinsAfterMissedPrune() {
-        let model = FlashSurfaceNavigationModel()
-        let original = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 24,
-            contentGeneration: 9
-        )
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: original,
-            offset: 20
-        ))
-        _ = model.addPin(row: 20, within: original)
-
-        // Overlay reconstruction can miss the notification that performed the
-        // prune. setSnapshot must compare with the model's retained identity,
-        // not rely solely on the publisher accumulator.
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: FlashSurfaceHistoryShape(
-                total: 100,
-                length: 24,
-                contentGeneration: 10
-            ),
-            offset: 20
-        ))
-
-        #expect(model.pins.isEmpty)
-    }
-
-    @Test @MainActor func normalAppendKeepsPins() {
-        let model = FlashSurfaceNavigationModel()
-        let original = FlashSurfaceHistoryShape(
-            total: 100,
-            length: 24,
-            contentGeneration: 9
-        )
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: original,
-            offset: 20
-        ))
-        _ = model.addPin(row: 20, within: original)
-
-        model.setSnapshot(FlashSurfaceNavigationSnapshot(
-            history: FlashSurfaceHistoryShape(
-                total: 120,
-                length: 24,
-                contentGeneration: 9
-            ),
-            offset: 40
-        ))
+    @Test @MainActor func resizeAndReflowKeepPinsAndUseTheirResolvedPositions() {
+        let source = BookmarkSource()
+        source.currentRow = 20
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        model.updateGridSize(FlashSurfaceGridSize(columns: 80, rows: 24))
+        source.resolutions[1] = .valid(row: 35)
+        model.updateGridSize(FlashSurfaceGridSize(columns: 40, rows: 30))
+        model.setSnapshot(snapshot(total: 80, length: 30, offset: 40))
 
         #expect(model.pins.count == 1)
-        #expect(model.targetRow(for: 1) == 20)
+        #expect(source.released.isEmpty)
+        #expect(model.scrollToPin(number: 1))
+        #expect(source.currentRow == 35)
+    }
+
+    @Test @MainActor func pruningRemovesOnlyInvalidPins() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        for row in [20, 40, 60] {
+            source.currentRow = UInt64(row)
+            _ = model.addPin()
+        }
+        source.resolutions[1] = .invalid
+        source.resolutions[2] = .valid(row: 10)
+        source.resolutions[3] = .valid(row: 30)
+        model.setSnapshot(snapshot(total: 70, offset: 40))
+
+        #expect(model.pins.map(\.number) == [2, 3])
+        #expect(source.released == [1])
+        #expect(model.scrollToPin(number: 2))
+        #expect(source.currentRow == 10)
+        source.currentRow = 45
+        _ = model.addPin()
+        #expect(model.pins.map(\.number) == [1, 2, 3])
+    }
+
+    @Test @MainActor func resetReleasesAllInvalidPinsOnce() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        source.currentRow = 20
+        _ = model.addPin()
+        source.resolutions[1] = .invalid
+        source.resolutions[2] = .invalid
+        model.setSnapshot(snapshot(total: 24, offset: 0))
+        model.refreshPins()
+        #expect(model.pins.isEmpty)
+        #expect(source.released == [1, 2])
+    }
+
+    @Test @MainActor func inactiveScreenPinsStayStoredAndDoNotMoveTheViewport() {
+        let source = BookmarkSource()
+        source.currentRow = 20
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        source.resolutions[1] = .inactive
+        source.currentRow = 70
+        model.setSnapshot(snapshot(offset: 70))
+
+        #expect(model.pins.count == 1)
+        #expect(model.pins.first?.isAvailable == false)
+        #expect(!model.scrollToPin(number: 1))
+        #expect(source.currentRow == 70)
+        #expect(source.released.isEmpty)
+
+        source.resolutions[1] = .valid(row: 25)
+        model.refreshPins()
+        #expect(model.pins.first?.isAvailable == true)
+        #expect(model.scrollToPin(number: 1))
+        #expect(source.currentRow == 25)
+    }
+
+    @Test @MainActor func screenSwitchBetweenCreationAndResolveKeepsTheNewPin() {
+        let source = BookmarkSource()
+        source.creationResolution = .inactive
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        #expect(model.addPin() == .added(
+            FlashSurfacePin(number: 1, bookmarkID: 1, isAvailable: false)
+        ))
+        #expect(source.released.isEmpty)
+    }
+
+    @Test @MainActor func clickRevalidatesPruningWithoutFallingBackToBottom() {
+        let source = BookmarkSource()
+        source.currentRow = 20
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        source.resolutions[1] = .invalid
+        source.currentRow = 60
+
+        #expect(!model.scrollToPin(number: 1))
+        #expect(source.currentRow == 60)
+        #expect(model.pins.isEmpty)
+        #expect(source.released == [1])
+        #expect(!model.scrollToPin(number: 1))
+        #expect(source.scrollCount == 1)
+    }
+
+    @Test @MainActor func removingPinsReleasesHandlesExactlyOnce() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        source.currentRow = 20
+        _ = model.addPin()
+        model.removePin(number: 1)
+        model.removePin(number: 1)
+        model.removeAllPins()
+        model.removeAllPins()
+        #expect(source.released == [1, 2])
+        #expect(model.pins.isEmpty)
+    }
+
+    @Test @MainActor func rebindingSameSurfacePreservesPinsButNewSurfaceReleasesThem() {
+        let original = BookmarkSource()
+        let replacement = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: original)
+        _ = model.addPin()
+        model.bindBookmarkSource(original)
+        #expect(model.pins.count == 1)
+        #expect(original.released.isEmpty)
+        model.bindBookmarkSource(replacement)
+        #expect(model.pins.isEmpty)
+        #expect(original.released == [1])
+        #expect(model.addPin() == .added(
+            FlashSurfacePin(number: 1, bookmarkID: 1, isAvailable: true)
+        ))
+    }
+
+    @Test @MainActor func navigationModelDoesNotKeepAClosedSurfaceAlive() {
+        var source: BookmarkSource? = BookmarkSource()
+        weak var weakSource = source
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        source = nil
+
+        #expect(weakSource == nil)
+        #expect(!model.scrollToPin(number: 1))
+        model.refreshPins()
+        #expect(model.pins.isEmpty)
+        #expect(model.addPin() == .unavailable)
+    }
+
+    @Test @MainActor func outputGrowthKeepsPinsWithoutUpdatingTheirHandles() {
+        let source = BookmarkSource()
+        source.currentRow = 20
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        _ = model.addPin()
+        model.setSnapshot(snapshot(total: 120, offset: 40))
+        #expect(model.pins.first?.bookmarkID == 1)
+        #expect(source.createCount == 1)
+        #expect(source.released.isEmpty)
+        #expect(model.scrollToPin(number: 1))
+        #expect(source.currentRow == 20)
     }
 }

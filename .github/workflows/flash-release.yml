@@ -265,9 +265,8 @@ jobs:
       FLASH_XCODE_VERSION: 26.6
       FLASH_XCODE_BUILD: 17F113
       FLASH_MACOS_MINIMUM_VERSION: "13.0"
-      # Reuse one isolated UI-test host across the four critical suites. Local
-      # invocations default to a unique process ID, while CI avoids relinking
-      # the app solely because each build.nu process had a different ID.
+      # Reuse the isolated UI-test host and runner built once for all six
+      # suites. Local split build/test invocations also require a shared run ID.
       FLASH_GHOSTTY_UI_TEST_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout fork
@@ -372,19 +371,41 @@ jobs:
             macos/Ghostty.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
       - name: Run critical FLASH UI tests
+        id: macos_ui
         run: |
+          # Keep the generated xctestrun beside its __TESTROOT__ products.
+          macos/build.nu \
+            --configuration Debug \
+            --locked-packages \
+            --include-ui-tests \
+            --action build-for-testing
+          mkdir -p macos/build/UITestResults
           for suite in \
             GhosttySessionSidebarUITests \
             GhosttyFileBrowserUITests \
+            GhosttyClipboardUITests \
             GhosttySurfaceNavigationUITests \
+            GhosttyWindowLifecycleUITests \
             GhosttySessionRestorationUITests; do
             macos/build.nu \
               --configuration Debug \
               --locked-packages \
               --include-ui-tests \
               --only-testing "GhosttyUITests/$suite" \
-              --action test
+              --result-bundle-path "macos/build/UITestResults/$suite.xcresult" \
+              --action test-without-building
           done
+
+      - name: Upload critical FLASH UI test diagnostics
+        if: failure() && steps.macos_ui.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flash-macos-ui-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            macos/build/UITestResults/*.xcresult
+            macos/build/DerivedData/Logs/Test/*.xcresult
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Build release candidate
         run: |
