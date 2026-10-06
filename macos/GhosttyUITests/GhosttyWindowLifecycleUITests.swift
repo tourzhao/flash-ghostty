@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import XCTest
 
 final class GhosttyWindowLifecycleUITests: GhosttyCustomConfigCase {
@@ -266,6 +267,15 @@ final class GhosttyWindowLifecycleUITests: GhosttyCustomConfigCase {
         guard Bundle(url: applicationURL)?.bundleIdentifier == bundleIdentifier else {
             throw NSError(domain: "GhosttyWindowLifecycleUITests.AppleScript", code: 2, userInfo: [
                 NSLocalizedDescriptionKey: "Resolved application does not match the isolated test bundle",
+            ])
+        }
+        // TCC resolves AppleEvent recipients through LaunchServices even when
+        // the script targets an absolute path. Register only this verified
+        // isolated build product without launching or activating its windows.
+        let registrationStatus = LSRegisterURL(applicationURL as CFURL, false)
+        guard registrationStatus == noErr else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(registrationStatus), userInfo: [
+                NSLocalizedDescriptionKey: "Could not register the isolated AppleScript application",
             ])
         }
         let escapedPath = applicationURL.path
