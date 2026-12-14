@@ -652,6 +652,13 @@ pub fn init(
         // don't leak GHOSTTY_LOG to any subprocesses
         _ = env.orderedRemove("GHOSTTY_LOG");
 
+        if (comptime builtin.os.tag == .macos) {
+            _ = env.orderedRemove("FLASH_ZSH_PROMPT");
+            if (config.@"macos-context-prompt") {
+                try env.put("FLASH_ZSH_PROMPT", if (config.@"macos-prompt-at-bottom") "bottom" else "top");
+            }
+        }
+
         var buf: [18]u8 = undefined;
         try env.put(
             "GHOSTTY_SURFACE_ID",

@@ -1,5 +1,21 @@
 const terminal = @import("../terminal/main.zig");
 
+/// OSC 133 labels the primary prompt separately from PS2 and wrapped rows.
+/// A row can keep its hint after being erased, and a right prompt can set
+/// the same hint. Only draw a divider for a prompt starting at the left edge.
+pub fn commandDivider(
+    screen: terminal.ScreenSet.Key,
+    row: terminal.page.Row,
+    cells: []const terminal.page.Cell,
+) bool {
+    return screen == .primary and
+        row.semantic_prompt == .prompt and
+        !row.wrap_continuation and
+        cells.len > 0 and
+        cells[0].semantic_content == .prompt and
+        cells[0].hasText();
+}
+
 // TODO: Test neverExtendBg function
 
 /// Returns true if the row of this pin should never have its background
@@ -60,4 +76,69 @@ pub fn neverExtendBg(
     }
 
     return false;
+}
+
+fn expectCommandDividers(state: *const terminal.RenderState, expected: []const usize) !void {
+    const testing = @import("std").testing;
+    const rows = state.row_data.slice();
+    var count: usize = 0;
+    for (rows.items(.raw), rows.items(.cells), 0..) |row, cells, y| {
+        if (!commandDivider(state.screen, row, cells.slice().items(.raw))) continue;
+        try testing.expect(count < expected.len);
+        try testing.expectEqual(expected[count], y);
+        count += 1;
+    }
+    try testing.expectEqual(expected.len, count);
+}
+
+test "FLASH-Ghostty command dividers distinguish prompts from output and continuations" {
+    const testing = @import("std").testing;
+    const alloc = testing.allocator;
+    var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 12, .rows = 8 });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+
+    stream.nextSlice("$ output\r\n" ++
+        "\x1b]133;A;cl=line\x07$ \x1b]133;B\x07a very long command\r\n" ++
+        "\x1b]133;P;k=s\x07> \x1b]133;B\x07more\r\n" ++
+        "\x1b]133;C\x07$ output\r\n" ++
+        "\x1b[9G\x1b]133;P;k=r\x07rhs\r\n" ++
+        "\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{ 1, 6 });
+
+    stream.nextSlice("\r\x1b[2K");
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{1});
+}
+
+test "FLASH-Ghostty command dividers follow scrollback, reflow and alternate screen" {
+    const testing = @import("std").testing;
+    const alloc = testing.allocator;
+    var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 12, .rows = 4 });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+
+    stream.nextSlice("one\r\n\x1b]133;A\x07$ \x1b]133;B\x07echo abc\r\n\x1b]133;C\x07abc\r\ntwo\r\nend");
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{0});
+    t.scrollViewport(.top);
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{1});
+
+    try t.resize(alloc, .{ .cols = 6, .rows = 6 });
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{1});
+    stream.nextSlice("\x1b[?1049h\x1b[2;1H\x1b]133;A\x07$ ");
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{});
+    stream.nextSlice("\x1b[?1049l");
+    try state.update(alloc, &t);
+    try expectCommandDividers(&state, &.{1});
 }

@@ -7,38 +7,34 @@ extension FlashFileBrowserSidebar {
         presentation.snapshot.availableFileTypes
     }
 
-    private var isAtRoot: Bool {
-        guard let root = model.sessionRoot,
-              let current = model.currentDirectory else { return true }
-        return root.standardizedFileURL == current.standardizedFileURL
-    }
-
     var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "list.bullet.rectangle.fill")
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(Color(nsColor: .systemTeal))
-                .accessibilityHidden(true)
+        HStack(spacing: 2) {
+            directoryMenu
+            Spacer(minLength: 2)
 
-            Text("Files")
-                .font(.system(size: 15, weight: .regular))
-
-            Spacer(minLength: 8)
+            browserButton(
+                systemName: "doc.badge.plus",
+                help: "New File",
+                identifier: "terminal-file-sidebar.new-file"
+            ) {
+                newItem(.file)
+            }
+            .disabled(model.currentDirectory == nil || model.isPerformingOperation)
 
             browserButton(
                 systemName: "folder.badge.plus",
                 help: "New Folder",
                 identifier: "terminal-file-sidebar.new-folder"
             ) {
-                draftName = ""
-                dialog = .newFolder
+                newItem(.folder)
             }
             .disabled(model.currentDirectory == nil || model.isPerformingOperation)
 
             browserButton(
                 systemName: showingHiddenFiles ? "eye.fill" : "eye.slash",
                 help: showingHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files",
-                identifier: "terminal-file-sidebar.toggle-hidden"
+                identifier: "terminal-file-sidebar.toggle-hidden",
+                isActive: showingHiddenFiles
             ) {
                 showingHiddenFiles.toggle()
             }
@@ -51,114 +47,196 @@ extension FlashFileBrowserSidebar {
                 action: onClose
             )
         }
-        .padding(.horizontal, 10)
-        .frame(height: 38)
+        .padding(.horizontal, 8)
+        .frame(height: FlashTheme.toolbarHeight)
+    }
+
+    private var directoryMenu: some View {
+        let directory = model.currentDirectory
+        let ancestors = model.ancestors
+        return Menu {
+            if let directory {
+                Button("Copy Directory Path") {
+                    copyPaths([directory])
+                }
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([directory])
+                }
+            }
+            if !ancestors.isEmpty {
+                Divider()
+                ForEach(ancestors, id: \.self) { ancestor in
+                    let isRoot = ancestor == model.sessionRoot
+                    Button {
+                        Task { await model.navigate(to: ancestor) }
+                    } label: {
+                        Label(ancestor.lastPathComponent, systemImage: isRoot ? "house" : "folder")
+                    }
+                    .disabled(model.isLoading)
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .font(.system(size: 12))
+                    .foregroundStyle(FlashTheme.secondaryText)
+                Text((showingDetails ? directory : model.sessionRoot)?.lastPathComponent ?? "Files")
+                    .font(FlashTheme.font(12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .tint(FlashTheme.text)
+        .disabled(directory == nil)
+        .help(directory.map { $0.path + "\nGo to Parent Folder  ⌘↑" } ?? "Waiting for directory")
+        .accessibilityLabel("Files")
+        .accessibilityValue(directory?.path ?? "Waiting for directory")
+        .accessibilityIdentifier("terminal-file-sidebar.directory")
+    }
+
+    /// Only the active branch is open. Cap the indentation in a narrow pane
+    /// and keep every ancestor available from the directory menu.
+    func projectBranch(depth: Int) -> some View {
+        let ancestors = model.ancestors
+        let current = model.currentDirectory
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(ancestors.indices.prefix(depth).reversed(), id: \.self) { index in
+                let folder = index == 0 ? current : ancestors[index - 1]
+                let parent = ancestors[index]
+                Button {
+                    Task { await model.navigate(to: parent) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .medium))
+                            .frame(width: 16)
+                        Text(folder?.lastPathComponent ?? "")
+                            .font(FlashTheme.font(12, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.leading, 8 + CGFloat(depth - index - 1) * 12)
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(FlashFileBrowserButtonStyle())
+                .disabled(model.isLoading)
+                .help("Collapse Folder and Return to \(parent.path)")
+                .accessibilityLabel("Collapse \(folder?.lastPathComponent ?? "Folder")")
+                .accessibilityIdentifier("terminal-file-sidebar.ancestor.\(index)")
+            }
+        }
+        .padding(.horizontal, 8)
     }
 
     var navigationBar: some View {
-        HStack(spacing: 4) {
-            browserButton(
-                systemName: "chevron.left",
-                help: "Back",
-                identifier: "terminal-file-sidebar.back"
-            ) {
-                Task { await model.goBack() }
-            }
-            .disabled(!model.canGoBack || model.isLoading)
-
-            browserButton(
-                systemName: "chevron.right",
-                help: "Forward",
-                identifier: "terminal-file-sidebar.forward"
-            ) {
-                Task { await model.goForward() }
-            }
-            .disabled(!model.canGoForward || model.isLoading)
-
-            browserButton(
-                systemName: "house",
-                help: "Working Directory",
-                identifier: "terminal-file-sidebar.root"
-            ) {
-                Task { await model.goToRoot() }
-            }
-            .disabled(isAtRoot || model.isLoading)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.currentDirectory?.lastPathComponent ?? "Working Directory")
-                    .font(.system(size: 12, weight: .regular))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                if let path = model.currentDirectory?.standardizedFileURL.path {
-                    Text(path)
-                        .font(.system(size: 9, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        VStack(spacing: 4) {
+            HStack(spacing: 2) {
+                browserButton(
+                    systemName: "chevron.left",
+                    help: "Back",
+                    identifier: "terminal-file-sidebar.back"
+                ) {
+                    Task { await model.goBack() }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .help(model.currentDirectory?.standardizedFileURL.path ?? "Waiting for directory")
+                .disabled(!model.canGoBack || model.isLoading || model.isPerformingOperation)
 
-            browserButton(
-                systemName: "arrow.clockwise",
-                help: "Refresh",
-                identifier: "terminal-file-sidebar.refresh"
-            ) {
-                Task { await model.reload() }
-            }
-            .disabled(model.currentDirectory == nil || model.isLoading)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 38)
-    }
+                browserButton(
+                    systemName: "chevron.right",
+                    help: "Forward",
+                    identifier: "terminal-file-sidebar.forward"
+                ) {
+                    Task { await model.goForward() }
+                }
+                .disabled(!model.canGoForward || model.isLoading || model.isPerformingOperation)
 
-    var searchField: some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
+                searchField
+                    .padding(.horizontal, 2)
 
-                TextField("Filter files", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12, weight: .regular))
-                    .focused($focusedControl, equals: .search)
-                    .accessibilityLabel("Filter Files")
-                    .accessibilityIdentifier("terminal-file-sidebar.search")
-
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                if model.currentDirectory != model.sessionRoot {
+                    browserButton(
+                        systemName: "house",
+                        help: "Working Directory",
+                        identifier: "terminal-file-sidebar.root"
+                    ) {
+                        Task { await model.goToRoot() }
                     }
-                    .buttonStyle(.plain)
-                    .help("Clear Name Filter")
-                    .accessibilityLabel("Clear Name Filter")
-                    .accessibilityIdentifier("terminal-file-sidebar.search.clear")
+                    .disabled(model.isLoading)
                 }
 
-                typeFilterMenu
+                browserButton(
+                    systemName: "arrow.clockwise",
+                    help: "Refresh",
+                    identifier: "terminal-file-sidebar.refresh"
+                ) {
+                    Task { await model.reload() }
+                }
+                .disabled(model.currentDirectory == nil || model.isLoading)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 27)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(Color(nsColor: .textBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-            )
 
             if !selectedFileTypes.isEmpty {
                 selectedFileTypeBar
             }
         }
         .padding(.horizontal, 8)
+        .padding(.bottom, 4)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(FlashTheme.mutedText)
+                .accessibilityHidden(true)
+
+            TextField(
+                "Filter files",
+                text: $searchText,
+                prompt: Text("Filter files").foregroundColor(FlashTheme.secondaryText)
+            )
+                .textFieldStyle(.plain)
+                .font(FlashTheme.font(12))
+                .focused($focusedControl, equals: .search)
+                .onExitCommand {
+                    searchText = ""
+                    focusedControl = .fileList
+                }
+                .help("Filter Files  ⌘F")
+                .accessibilityLabel("Filter Files")
+                .accessibilityIdentifier("terminal-file-sidebar.search")
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(FlashTheme.mutedText)
+                }
+                .buttonStyle(.plain)
+                .help("Clear Name Filter")
+                .accessibilityLabel("Clear Name Filter")
+                .accessibilityIdentifier("terminal-file-sidebar.search.clear")
+            }
+
+            typeFilterMenu
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                .fill(FlashTheme.field)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                .strokeBorder(
+                    focusedControl == .search ? FlashTheme.accent : FlashTheme.border,
+                    lineWidth: 1
+                )
+        )
     }
 
     private var typeFilterMenu: some View {
@@ -186,16 +264,18 @@ extension FlashFileBrowserSidebar {
                     ? "line.3.horizontal.decrease"
                     : "line.3.horizontal.decrease.circle.fill"
             )
-            .font(.system(size: 12, weight: .regular))
+            .font(.system(size: 12))
             .foregroundStyle(
                 selectedFileTypes.isEmpty
-                    ? Color.secondary
-                    : Color(nsColor: .controlAccentColor)
+                    ? FlashTheme.secondaryText
+                    : FlashTheme.accent
             )
             .frame(width: 20, height: 20)
             .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(selectedFileTypes.isEmpty ? FlashTheme.secondaryText : FlashTheme.accent)
         .fixedSize()
         .help("Filter by File Type")
         .accessibilityLabel("Filter by File Type")
@@ -220,20 +300,20 @@ extension FlashFileBrowserSidebar {
                             Text(fileType.displayName)
                                 .lineLimit(1)
                             Image(systemName: "xmark")
-                                .font(.system(size: 7, weight: .regular))
+                                .font(.system(size: 8, weight: .medium))
                         }
-                        .font(.system(size: 10, weight: .regular))
-                        .foregroundStyle(Color(nsColor: .controlAccentColor))
+                        .font(FlashTheme.font(11))
+                        .foregroundStyle(FlashTheme.secondaryText)
                         .padding(.horizontal, 7)
                         .frame(height: 20)
                         .background(
-                            Capsule()
-                                .fill(Color(nsColor: .controlAccentColor).opacity(0.12))
+                            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                                .fill(FlashTheme.selection)
                         )
                         .overlay(
-                            Capsule()
+                            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                                 .strokeBorder(
-                                    Color(nsColor: .controlAccentColor).opacity(0.30),
+                                    FlashTheme.selectionBorder,
                                     lineWidth: 1
                                 )
                         )
@@ -278,8 +358,9 @@ extension FlashFileBrowserSidebar {
                 visibleItems: visibleItems,
                 selectedItems: selectedItems
             ))
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .font(FlashTheme.font(11))
+                .foregroundStyle(FlashTheme.mutedText)
                 .monospacedDigit()
 
             Spacer()
@@ -290,6 +371,14 @@ extension FlashFileBrowserSidebar {
                     .accessibilityLabel(
                         model.isPerformingOperation ? "Updating Files" : "Loading Files"
                     )
+            }
+
+            browserButton(
+                systemName: showingDetails ? "list.bullet" : "tablecells",
+                help: showingDetails ? "Show Project List" : "Show Date and Kind Columns",
+                identifier: "terminal-file-sidebar.toggle-details"
+            ) {
+                showingDetails.toggle()
             }
 
             browserButton(
@@ -319,10 +408,10 @@ extension FlashFileBrowserSidebar {
             }
             .disabled(selectedItems.isEmpty || model.isPerformingOperation)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
+        .padding(.horizontal, 8)
+        .frame(height: 30)
         .overlay(alignment: .top) {
-            Divider()
+            FlashTheme.border.frame(height: 1)
         }
     }
 
@@ -333,8 +422,8 @@ extension FlashFileBrowserSidebar {
                 .accessibilityHidden(true)
 
             Text(message)
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(.secondary)
+                .font(FlashTheme.font(11))
+                .foregroundStyle(FlashTheme.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
@@ -342,14 +431,14 @@ extension FlashFileBrowserSidebar {
             } label: {
                 Image(systemName: "xmark")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FlashFileBrowserButtonStyle())
             .help("Dismiss Error")
             .accessibilityLabel("Dismiss Error")
         }
-        .padding(8)
-        .background(Color(nsColor: .systemOrange).opacity(0.10))
+        .padding(10)
+        .background(FlashTheme.elevatedSurface)
         .overlay(alignment: .top) {
-            Divider()
+            FlashTheme.border.frame(height: 1)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("terminal-file-sidebar.error")
@@ -359,23 +448,42 @@ extension FlashFileBrowserSidebar {
         systemName: String,
         help: String,
         identifier: String,
+        isActive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 11, weight: .regular))
+                .font(.system(size: 12))
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color.primary.opacity(0.06))
-        )
+        .buttonStyle(FlashFileBrowserButtonStyle(isActive: isActive))
         .help(help)
         .accessibilityLabel(help)
         .accessibilityIdentifier(identifier)
     }
 
+}
+
+private struct FlashFileBrowserButtonStyle: ButtonStyle {
+    var isActive = false
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isActive ? FlashTheme.accent : FlashTheme.secondaryText)
+            .background(
+                RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                    .fill(background(isPressed: configuration.isPressed))
+            )
+            .opacity(isEnabled ? 1 : 0.35)
+            .onHover { isHovering = $0 }
+    }
+
+    private func background(isPressed: Bool) -> Color {
+        guard isEnabled else { return .clear }
+        if isActive || isPressed { return FlashTheme.selection }
+        return isHovering ? FlashTheme.hover : .clear
+    }
 }

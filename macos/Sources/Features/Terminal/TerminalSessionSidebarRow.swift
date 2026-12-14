@@ -16,14 +16,6 @@ private enum TerminalSessionToolIcons {
 }
 
 struct TerminalSessionSidebarRow: View {
-    private static let contentHeight: CGFloat = 56
-    private static let terminalAccentColors: [NSColor] = [
-        .systemIndigo,
-        .systemPurple,
-        .systemTeal,
-        .systemPink,
-        .systemBlue,
-    ]
 
     private let hostController: TerminalController
     @ObservedObject private var sessionController: TerminalController
@@ -31,6 +23,8 @@ struct TerminalSessionSidebarRow: View {
     private let allControllers: [TerminalController]
     private let isSelected: Bool
     private let fontSize: Double
+    private let rowHeight: Double
+    private let searchQuery: String
 
     @State private var isHovered = false
     @State private var isRenaming = false
@@ -44,7 +38,9 @@ struct TerminalSessionSidebarRow: View {
         sessionMetadata: TerminalSessionMetadataMonitor,
         allControllers: [TerminalController],
         isSelected: Bool,
-        fontSize: Double
+        fontSize: Double,
+        rowHeight: Double,
+        searchQuery: String
     ) {
         self.hostController = hostController
         _sessionController = ObservedObject(wrappedValue: sessionController)
@@ -52,6 +48,8 @@ struct TerminalSessionSidebarRow: View {
         self.allControllers = allControllers
         self.isSelected = isSelected
         self.fontSize = fontSize
+        self.rowHeight = TerminalSessionSidebarPreferences.sessionRowHeight(rowHeight)
+        self.searchQuery = searchQuery
     }
 
     private var rowIdentifier: String {
@@ -59,7 +57,7 @@ struct TerminalSessionSidebarRow: View {
     }
 
     private var title: String {
-        TerminalSessionName.displayName(for: sessionController.titleOverride)
+        sessionController.sidebarLabel.title
     }
 
     private var tabColor: NSColor? {
@@ -74,29 +72,53 @@ struct TerminalSessionSidebarRow: View {
         sessionMetadata.activityStatus
     }
 
-    private var instruction: String {
-        sessionMetadata.lastInstruction ?? "No previous instruction"
+    private var subtitle: String? {
+        sessionMetadata.lastInstruction ?? sessionController.sidebarLabel.path
     }
 
     private var hasInstruction: Bool {
         sessionMetadata.lastInstruction != nil
     }
 
-    private var sessionNameFontSize: Double {
-        min(12, max(9, fontSize * 0.75))
+    private var showsDetails: Bool {
+        rowHeight >= TerminalSessionSidebarPreferences.expandedSessionRowHeight
+    }
+
+    private var singleLine: Bool {
+        subtitle == nil && !showsDetails
+    }
+
+    private var selectionStroke: Color {
+        guard isSelected else { return .clear }
+        return tabColor.map { Color(nsColor: $0).opacity(0.55) } ?? FlashTheme.selectionBorder
+    }
+
+    private var detailHeight: CGFloat {
+        max(14, ceil(subtitleSize * 1.25))
+    }
+
+    private var subtitleSize: Double {
+        max(9, fontSize - 2)
+    }
+
+    private var titleHeight: CGFloat {
+        max(isRenaming ? 22 : 16, ceil(fontSize * 1.25))
+    }
+
+    // Keep the requested card height when larger type or the name field
+    // needs more vertical space. The title always gets the first line.
+    private var verticalInset: CGFloat {
+        let minimumTextHeight = titleHeight + (showsDetails ? 2 : 1) * (detailHeight + 1)
+        return min(8, max(0, (rowHeight - minimumTextHeight) / 2))
+    }
+
+    private var actionWidth: CGFloat {
+        if isRenaming || isHovered || isSelected { return 46 }
+        return sessionController.bell ? 24 : 0
     }
 
     private var attentionPresentation: TerminalSessionAttentionPresentation? {
         TerminalSessionAttentionPresentation(summary: attentionSummary)
-    }
-
-    private var attentionAccentColor: Color {
-        attentionPresentation?.accentColor ?? .clear
-    }
-
-    private var sessionNameColor: Color {
-        if attentionSummary.needsAttention { return .primary }
-        return isSelected ? sessionAccentColor : .secondary
     }
 
     private var sessionAccentColor: Color {
@@ -106,21 +128,18 @@ struct TerminalSessionSidebarRow: View {
         case .claudeCode:
             return Color(nsColor: .systemOrange)
         case .terminal:
-            let index = allControllers.firstIndex(where: { $0 === sessionController }) ?? 0
-            let color = Self.terminalAccentColors[index % Self.terminalAccentColors.count]
-            return Color(nsColor: color)
+            return FlashTheme.secondaryText
         }
     }
 
     private var rowBackground: Color {
-        if attentionSummary.needsAttention {
-            return attentionAccentColor.opacity(isSelected ? 0.18 : (isHovered ? 0.14 : 0.10))
-        }
         if isSelected {
-            return sessionAccentColor.opacity(0.20)
+            if let tabColor { return Color(nsColor: tabColor).opacity(0.20) }
+            return FlashTheme.selection
         }
 
-        return isHovered ? sessionAccentColor.opacity(0.09) : .clear
+        if let tabColor { return Color(nsColor: tabColor).opacity(isHovered ? 0.14 : 0.06) }
+        return isHovered ? FlashTheme.hover : .clear
     }
 
     private var canCloseOtherSessions: Bool {
@@ -136,34 +155,22 @@ struct TerminalSessionSidebarRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        ZStack(alignment: singleLine ? .trailing : .topTrailing) {
             sessionNameControl
             trailingControls
+                .frame(height: titleHeight)
         }
-        // The name owns the first line; the icon and last instruction share
-        // the second. This fixed height keeps spacing stable across 9...18 pt.
-        .frame(height: Self.contentHeight)
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, verticalInset)
+        .frame(height: rowHeight)
         .background(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                 .fill(rowBackground)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    isSelected ? sessionAccentColor.opacity(0.50) : Color.clear,
-                    lineWidth: 1
-                )
+            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                .strokeBorder(selectionStroke, lineWidth: 1)
         )
-        .overlay(alignment: .leading) {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(sessionAccentColor)
-                    .frame(width: 3)
-                    .padding(.vertical, 8)
-            }
-        }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .contextMenu { contextMenu }
@@ -177,101 +184,128 @@ struct TerminalSessionSidebarRow: View {
     @ViewBuilder
     private var sessionNameControl: some View {
         if isRenaming {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    TextField("Session name", text: $draftTitle)
-                        .textFieldStyle(.plain)
-                        // Session names commonly contain commands, paths, and
-                        // product names. Inline prediction can alter whitespace
-                        // while the adjacent save button ends editing.
-                        .autocorrectionDisabled()
-                        .font(.system(size: sessionNameFontSize, weight: .regular))
-                        .focused($isRenameFieldFocused)
-                        .onSubmit {
-                            commitRename(restoreTerminalFocus: true)
-                        }
-                        .onExitCommand {
-                            cancelRename(restoreTerminalFocus: true)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(Color(nsColor: .textBackgroundColor))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(sessionAccentColor.opacity(0.75), lineWidth: 1)
-                        )
-                        .accessibilityLabel("Session Name")
-                        .accessibilityHint("Leave blank to display Blank in the sidebar")
-                        .accessibilityIdentifier("\(rowIdentifier).name-field")
-                    attentionBadge
-                }
-
-                HStack(spacing: 10) {
-                    sessionIcon
-                    instructionText
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            sessionContent
         } else {
             Button {
                 hostController.selectSessionFromSidebar(sessionController)
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(title)
-                            .font(.system(
-                                size: sessionNameFontSize,
-                                weight: attentionSummary.needsAttention ? .semibold : .regular
-                            ))
-                            .foregroundStyle(sessionNameColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        attentionBadge
-                    }
-
-                    HStack(spacing: 10) {
-                        sessionIcon
-                        instructionText
-                    }
-                }
-                .contentShape(Rectangle())
+                sessionContent
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename() })
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(
-                [title, attentionPresentation?.accessibilityDescription, instruction]
+                [title, sessionController.sidebarLabel.toolName, attentionPresentation?.accessibilityDescription,
+                 sessionMetadata.lastInstruction, sessionController.sidebarLabel.path]
                     .compactMap { $0 }.joined(separator: "\n")
             )
             .accessibilityLabel("Select \(title)")
             .accessibilityValue(
                 accessibilityValue
             )
-            .accessibilityHint("Select session")
+            .accessibilityHint("Select session. Double-click to rename.")
             .accessibilityIdentifier("\(rowIdentifier).select")
+        }
+    }
+
+    private var sessionContent: some View {
+        HStack(alignment: singleLine ? .center : .top, spacing: 8) {
+            sessionIcon
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    sessionTitle
+                    attentionBadge
+                }
+                .frame(height: titleHeight)
+                .padding(.trailing, actionWidth)
+                .layoutPriority(1)
+
+                if let subtitle {
+                    highlighted(subtitle)
+                        .font(FlashTheme.font(subtitleSize))
+                        .foregroundStyle(FlashTheme.secondaryText)
+                        .lineLimit(hasInstruction ? nil : 1)
+                        .truncationMode(hasInstruction ? .tail : .head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(subtitle)
+                }
+
+                if showsDetails {
+                    HStack(spacing: 4) {
+                        if hasInstruction, let path = sessionController.sidebarLabel.path {
+                            Image(systemName: "folder")
+                            highlighted(path)
+                                .truncationMode(.head)
+                        } else {
+                            highlighted(sessionController.sidebarLabel.toolName)
+                            Text("·")
+                            Text(activityStatusLabel)
+                                .foregroundStyle(activityStatus == .ready ? FlashTheme.secondaryText : activityStatusColor)
+                        }
+                    }
+                    .font(FlashTheme.font(subtitleSize))
+                    .foregroundStyle(FlashTheme.secondaryText)
+                    .lineLimit(1)
+                    .frame(height: detailHeight)
+                    .layoutPriority(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: singleLine ? .leading : .topLeading)
+    }
+
+    private func highlighted(_ value: String) -> Text {
+        guard !searchQuery.isEmpty else { return Text(verbatim: value) }
+        var text = AttributedString(value)
+        if let match = text.range(of: searchQuery, options: .caseInsensitive, locale: .current) {
+            text[match].foregroundColor = FlashTheme.text
+            text[match].backgroundColor = FlashTheme.accent.opacity(0.25)
+        }
+        return Text(text)
+    }
+
+    @ViewBuilder
+    private var sessionTitle: some View {
+        if isRenaming {
+            TextField("Session name", text: $draftTitle)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .font(FlashTheme.font(fontSize))
+                .focused($isRenameFieldFocused)
+                .onSubmit { commitRename(restoreTerminalFocus: true) }
+                .onExitCommand { cancelRename(restoreTerminalFocus: true) }
+                .padding(.horizontal, 4)
+                .frame(height: titleHeight)
+                .background(FlashTheme.field, in: RoundedRectangle(cornerRadius: 3))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(FlashTheme.accent, lineWidth: 1)
+                )
+                .accessibilityLabel("Session Name")
+                .accessibilityHint("Leave blank to use an automatic session title")
+                .accessibilityIdentifier("\(rowIdentifier).name-field")
+        } else {
+            highlighted(title)
+                .font(FlashTheme.font(fontSize))
+                .foregroundStyle(FlashTheme.text)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     @ViewBuilder
     private var attentionBadge: some View {
         if let presentation = attentionPresentation {
-            TerminalSessionAttentionBadge(presentation: presentation, fontSize: sessionNameFontSize)
+            Image(systemName: presentation.systemImage)
+                .font(.system(size: 11))
+                .foregroundStyle(presentation.accentColor)
+                .help(presentation.accessibilityDescription)
+                .accessibilityLabel(presentation.accessibilityDescription)
                 .accessibilityIdentifier("\(rowIdentifier).attention")
         }
-    }
-
-    private var instructionText: some View {
-        Text(instruction)
-            .font(.system(size: fontSize, weight: .regular))
-            .foregroundStyle(hasInstruction ? .primary : .tertiary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
-            .help(instruction)
     }
 
     private var accessibilityValue: String {
@@ -281,7 +315,9 @@ struct TerminalSessionSidebarRow: View {
         if let attentionPresentation {
             parts.append(attentionPresentation.accessibilityDescription)
         }
-        parts.append("Last instruction: \(instruction)")
+        if let subtitle {
+            parts.append(hasInstruction ? "Last instruction: \(subtitle)" : "Working directory: \(subtitle)")
+        }
         return parts.joined(separator: ", ")
     }
 
@@ -308,7 +344,7 @@ struct TerminalSessionSidebarRow: View {
     private var activityStatusColor: Color {
         switch activityStatus {
         case .ready: return Color(nsColor: .systemGray)
-        case .active: return Color(nsColor: .systemBlue)
+        case .active: return FlashTheme.accent
         case .paused: return Color(nsColor: .systemOrange)
         case .completed: return Color(nsColor: .systemGreen)
         case .failed: return Color(nsColor: .systemRed)
@@ -316,48 +352,32 @@ struct TerminalSessionSidebarRow: View {
     }
 
     private var sessionIcon: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 7)
-                .fill(sessionIconBackground)
-                .frame(width: 30, height: 30)
-
-            sessionIconGlyph
-                .frame(width: 30, height: 30)
-        }
-        .frame(width: 30, height: 30)
-        .overlay(alignment: .topTrailing) {
-            if let tabColor {
-                Circle()
-                    .fill(Color(nsColor: tabColor))
-                    .frame(width: 7, height: 7)
-                    .overlay(
-                        Circle()
-                            .stroke(Color(nsColor: .controlBackgroundColor), lineWidth: 1)
-                    )
-                    .offset(x: 2, y: -2)
-                    .accessibilityLabel("Tab color")
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            Circle()
-                .fill(activityStatusColor.opacity(0.18))
-                .frame(width: 13, height: 13)
-                .overlay(
+        sessionIconGlyph
+            .frame(width: 24, height: 24)
+            .overlay(alignment: .topTrailing) {
+                if let tabColor {
                     Circle()
-                        .stroke(activityStatusColor.opacity(0.85), lineWidth: 1)
-                )
-                .overlay(
+                        .fill(Color(nsColor: tabColor))
+                        .frame(width: 7, height: 7)
+                        .overlay(
+                            Circle()
+                                .stroke(FlashTheme.sidebar, lineWidth: 1)
+                        )
+                        .offset(x: 2, y: -2)
+                        .accessibilityLabel("Tab color")
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if activityStatus != .ready {
                     Image(systemName: activityStatusSystemName)
-                        .font(.system(size: 7, weight: .regular))
+                        .font(.system(size: 7, weight: .bold))
                         .foregroundStyle(activityStatusColor)
-                )
-                .offset(x: 2, y: 2)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var sessionIconBackground: Color {
-        sessionAccentColor.opacity(isSelected ? 0.28 : 0.16)
+                        .frame(width: 11, height: 11)
+                        .background(FlashTheme.sidebar, in: Circle())
+                        .offset(x: 2, y: 2)
+                }
+            }
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -371,7 +391,7 @@ struct TerminalSessionSidebarRow: View {
                     .frame(width: 24, height: 24)
             } else {
                 Text("C")
-                    .font(.system(size: 14, weight: .regular, design: .rounded))
+                    .font(FlashTheme.font(14, weight: .medium))
                     .foregroundStyle(sessionAccentColor)
             }
         case .claudeCode:
@@ -382,15 +402,13 @@ struct TerminalSessionSidebarRow: View {
                     .frame(width: 24, height: 24)
             } else {
                 Text("✳")
-                    .font(.system(size: 15, weight: .regular))
+                    .font(FlashTheme.font(15))
                     .foregroundStyle(sessionAccentColor)
             }
         case .terminal:
-            ghosttyIconImage()
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 24, height: 24)
+            Image(systemName: "terminal")
+                .font(.system(size: 16))
+                .foregroundStyle(isSelected ? FlashTheme.text : FlashTheme.secondaryText)
         }
     }
 
@@ -445,7 +463,7 @@ struct TerminalSessionSidebarRow: View {
                     .accessibilityLabel("Bell active")
             }
         }
-        .frame(width: 46, height: Self.contentHeight, alignment: .trailing)
+        .frame(width: actionWidth, height: 20, alignment: .trailing)
     }
 
     private func rowActionButton(
@@ -456,13 +474,10 @@ struct TerminalSessionSidebarRow: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 9, weight: .regular))
+                .font(.system(size: 10))
                 .frame(width: 20, height: 20)
-                .background(
-                    Circle()
-                        .fill(Color.primary.opacity(0.09))
-                )
-                .contentShape(Circle())
+                .foregroundStyle(FlashTheme.secondaryText)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help)
@@ -559,32 +574,5 @@ extension TerminalSessionAttentionPresentation {
         case .unreadCompletion: return Color(nsColor: .systemGreen)
         case .needsInput: return Color(nsColor: .systemOrange)
         }
-    }
-}
-
-/// The same badge used in sidebar rows and isolated visual validation.
-struct TerminalSessionAttentionBadge: View {
-    let presentation: TerminalSessionAttentionPresentation
-    /// The row's computed 9...12 pt name size; the badge caps it at 10 pt.
-    let fontSize: Double
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: presentation.systemImage)
-                .foregroundStyle(presentation.accentColor)
-            Text(presentation.label)
-                .foregroundStyle(.primary)
-        }
-        .font(.system(size: min(10, fontSize), weight: .semibold))
-        .lineLimit(1)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(Capsule().fill(presentation.accentColor.opacity(0.20)))
-        .overlay(Capsule().strokeBorder(presentation.accentColor.opacity(0.70), lineWidth: 1))
-        .fixedSize(horizontal: true, vertical: false)
-        .layoutPriority(1)
-        .help(presentation.accessibilityDescription)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(presentation.accessibilityDescription)
     }
 }

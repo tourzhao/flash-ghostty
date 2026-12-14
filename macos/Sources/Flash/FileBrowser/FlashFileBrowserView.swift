@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 
-/// A Finder-style list browser for one session's working directory.
+/// A project browser for one session's working directory.
 ///
 /// Directory enumeration and mutations are owned by the model so this view
 /// never performs filesystem I/O on the render path. Folders open in this same
@@ -19,6 +19,11 @@ struct FlashFileBrowserSidebar: View {
         FlashFileBrowserPreferences.showingHiddenFilesKey,
         store: FlashFileBrowserPreferences.store
     ) var showingHiddenFiles = FlashFileBrowserPreferences.storedShowingHiddenFiles
+
+    @AppStorage(
+        FlashFileBrowserPreferences.showingDetailsKey,
+        store: FlashFileBrowserPreferences.store
+    ) var showingDetails = FlashFileBrowserPreferences.storedShowingDetails
 
     @AppStorage(
         TerminalSessionSidebarPreferences.sessionFontSizeKey,
@@ -49,20 +54,21 @@ struct FlashFileBrowserSidebar: View {
         )
         _presentation = StateObject(
             wrappedValue: FlashFileBrowserPresentationStore(
-                selectedTypes: controller.fileBrowserSessionState.selectedFileTypes
+                selectedTypes: controller.fileBrowserSessionState.selectedFileTypes,
+                sort: FlashFileBrowserPreferences.storedShowingDetails ? .defaultOrder : .projectOrder
             )
         )
     }
 
     enum Dialog: Identifiable {
-        case newFolder
+        case create(FlashFileBrowserModel.NewItemKind, revision: UInt)
         case rename(FlashFileBrowserItem)
         case moveToTrash([FlashFileBrowserItem])
 
         var id: String {
             switch self {
-            case .newFolder:
-                "new-folder"
+            case .create(let kind, let revision):
+                "new-\(kind)-\(revision)"
             case .rename(let item):
                 "rename-\(item.id)"
             case .moveToTrash(let items):
@@ -95,7 +101,7 @@ struct FlashFileBrowserSidebar: View {
     }
 
     private var presentationSort: FlashFileBrowserPresentationSort {
-        FlashFileBrowserListOrdering.presentationSort(from: sortOrder)
+        showingDetails ? FlashFileBrowserListOrdering.presentationSort(from: sortOrder) : .projectOrder
     }
 
     private var dialogIsPresented: Binding<Bool> {
@@ -109,8 +115,8 @@ struct FlashFileBrowserSidebar: View {
 
     private var dialogTitle: String {
         switch dialog {
-        case .newFolder:
-            "New Folder"
+        case .create(let kind, _):
+            kind == .folder ? "New Folder" : "New File"
         case .rename:
             "Rename Item"
         case .moveToTrash:
@@ -132,10 +138,6 @@ struct FlashFileBrowserSidebar: View {
         VStack(spacing: 0) {
             header
             navigationBar
-            searchField
-
-            Divider()
-                .padding(.top, 8)
 
             browserContent(
                 visibleItems: presentedItems,
@@ -153,7 +155,10 @@ struct FlashFileBrowserSidebar: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .font(FlashTheme.font(12))
+        .foregroundStyle(FlashTheme.text)
+        .tint(FlashTheme.accent)
+        .background(FlashTheme.sidebar)
         .task(id: taskIdentity) {
             model.setDirectoryMonitoringEnabled(isSelectedSession)
             guard isSelectedSession else { return }
@@ -185,6 +190,7 @@ struct FlashFileBrowserSidebar: View {
             )
         }
         .onChange(of: model.currentDirectory) { directory in
+            if case .create = dialog { dialog = nil }
             revealPresentation = nil
             let changedPath = directory.map {
                 FlashFileBrowserPathPolicy.standardized($0).path
@@ -225,16 +231,17 @@ struct FlashFileBrowserSidebar: View {
         }
         .alert(dialogTitle, isPresented: dialogIsPresented) {
             switch dialog {
-            case .newFolder:
-                TextField("Folder name", text: $draftName)
+            case .create(let kind, let revision):
+                TextField(kind == .folder ? "Folder name" : "File name", text: $draftName)
                 Button("Cancel", role: .cancel) {
                     dialog = nil
                 }
                 Button("Create") {
                     let name = draftName
                     dialog = nil
-                    Task { await model.createFolder(named: name) }
+                    Task { await model.create(kind, named: name, at: revision) }
                 }
+                .disabled(draftName.isEmpty)
             case .rename(let item):
                 TextField("New name", text: $draftName)
                 Button("Cancel", role: .cancel) {

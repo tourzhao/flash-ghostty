@@ -1,5 +1,4 @@
-import AppKit
-import SwiftUI
+import Foundation
 import UniformTypeIdentifiers
 
 /// Pure, cached presentation metadata for file-browser rows.
@@ -15,21 +14,23 @@ enum FlashFileBrowserItemPresentation {
         if item.isPackage { return "shippingbox.fill" }
 
         switch item.url.pathExtension.lowercased() {
-        case "jpg", "jpeg", "png", "gif", "heic", "tiff", "webp":
+        case "jpg", "jpeg", "png", "gif", "heic", "tiff", "webp", "svg":
             return "photo"
-        case "swift", "zig", "c", "h", "m", "mm", "js", "ts", "py", "rs", "go":
+        case "swift":
+            return "swift"
+        case "sh", "bash", "zsh", "fish", "nu":
+            return "terminal"
+        case "json", "yaml", "yml", "toml", "plist", "ghostty", "ini":
+            return "curlybraces"
+        case "zip", "tar", "gz", "xz", "7z":
+            return "doc.zipper"
+        case "zig", "c", "cpp", "h", "hpp", "m", "mm", "js", "jsx", "ts", "tsx", "py", "rs", "go", "html", "css":
             return "chevron.left.forwardslash.chevron.right"
-        case "md", "txt", "rtf", "json", "yaml", "yml", "toml":
+        case "md", "txt", "rtf":
             return "doc.text"
         default:
             return "doc"
         }
-    }
-
-    static func color(for item: FlashFileBrowserItem) -> Color {
-        if item.isNavigableFolder { return Color(nsColor: .systemBlue) }
-        if item.isPackage { return Color(nsColor: .systemPurple) }
-        return .secondary
     }
 
     static func modificationDateText(for item: FlashFileBrowserItem) -> String {

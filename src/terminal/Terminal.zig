@@ -533,6 +533,12 @@ pub const BookmarkSet = struct {
     /// Capture the visible top-left, including a viewport at the live screen.
     /// Zero means that all five slots are occupied or IDs are exhausted.
     pub fn create(self: *BookmarkSet, t: *Terminal) Allocator.Error!u64 {
+        return self.createAt(t, t.screens.active.pages.getTopLeft(.viewport));
+    }
+
+    /// The caller holds the renderer lock and resolves the prompt on the
+    /// current screen before handing off its untracked row.
+    pub fn createAt(self: *BookmarkSet, t: *Terminal, at: PageList.Pin) Allocator.Error!u64 {
         var free_slot: ?*?Entry = null;
         for (&self.slots) |*slot| {
             if (slot.*) |entry| {
@@ -546,7 +552,7 @@ pub const BookmarkSet = struct {
         if (self.next_id == 0) return 0;
 
         const screen = t.screens.active;
-        var pin = screen.pages.getTopLeft(.viewport);
+        var pin = at;
         pin.x = 0;
         pin.invalidate_on_delete = true;
         const tracked = try screen.pages.trackPin(pin);
@@ -4686,7 +4692,9 @@ test "Terminal bookmarks follow full width line movement and expire displaced ro
         .active = .{ .y = 1 },
     }).?.cell.content.codepoint.data);
     t.setCursorPos(2, 1);
+    const before_delete = t.scrollbar();
     t.deleteLines(1);
+    try testing.expect(!before_delete.eql(t.scrollbar()));
     try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, first).state);
     const live = try bookmarks.create(&t);
     try t.screens.active.cursorScrollRegionUp(1);

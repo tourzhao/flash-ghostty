@@ -15,6 +15,8 @@ struct FlashSurfaceNavigationOverlay: View {
     @State private var isScrollToBottomHovered = false
     @State private var isAddPinHovered = false
     @State private var hoveredPinNumber: Int?
+    @State private var hoveredBlock: ghostty_command_block_s?
+    @State private var hoveringActions = false
 
     init(surfaceView: Ghostty.SurfaceView) {
         self.surfaceView = surfaceView
@@ -27,6 +29,9 @@ struct FlashSurfaceNavigationOverlay: View {
 
     var body: some View {
         ZStack {
+            if let block = hoveredBlock, canShowActions {
+                blockControls(block)
+            }
             scrollToBottomControl
             pinRail
         }
@@ -37,9 +42,84 @@ struct FlashSurfaceNavigationOverlay: View {
         }
         .onReceive(scrollbarPublisher) { scrollbar in
             handleScrollbarUpdate(scrollbar)
+            if hoveredBlock != nil { hoveredBlock = nil }
         }
         .onReceive(gridSizePublisher) { gridSize in
-            navigationModel.updateGridSize(gridSize)
+            if navigationModel.updateGridSize(gridSize) { hoveredBlock = nil }
+        }
+        .onReceive(surfaceView.$mouseLocationInSurface
+            .removeDuplicates()
+            .throttle(for: .milliseconds(60), scheduler: DispatchQueue.main, latest: true)
+        ) { point in
+            guard !hoveringActions else { return }
+            guard let point, NSEvent.pressedMouseButtons == 0, canShowActions else {
+                if hoveredBlock != nil { hoveredBlock = nil }
+                return
+            }
+            // Keep the menu stable while moving across one block. Scrolling
+            // and reflow invalidate the cached geometry above. The core
+            // checks the identity again at the time of the action.
+            let y = surfaceView.bounds.height - point.y
+            if let current = hoveredBlock, y >= current.top, y < current.bottom { return }
+            let next = surfaceView.surfaceModel?.commandBlock(at: y)
+            if hoveredBlock != nil || next != nil { hoveredBlock = next }
+        }
+    }
+
+    private var canShowActions: Bool {
+        surfaceView.cursorVisible && !surfaceView.passwordInput && surfaceView.searchState == nil
+    }
+
+    private func blockControls(_ block: ghostty_command_block_s) -> some View {
+        GeometryReader { proxy in
+            let top = max(0, block.top)
+            let height = max(0, min(block.bottom, proxy.size.height) - top)
+            if height > 0 && proxy.size.width > 160 {
+                RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                    .strokeBorder(FlashTheme.selectionBorder)
+                    .background(FlashTheme.accent.opacity(0.035))
+                    .padding(.horizontal, 6)
+                    .frame(height: height)
+                    .offset(y: top)
+                    .allowsHitTesting(false)
+
+                Menu {
+                    ForEach(FlashBlockPart.allCases, id: \.self) { part in
+                        Button(part.title) {
+                            surfaceView.copyBlock(block, part: part)
+                        }
+                    }
+                    Divider()
+                    Button("Pin Command") {
+                        guard let model = surfaceView.surfaceModel else { return }
+                        navigationModel.bindBookmarkSource(model)
+                        if navigationModel.addPin(create: { model.pinBlock(block) }) == .unavailable {
+                            NSSound.beep()
+                        }
+                        Ghostty.moveFocus(to: surfaceView)
+                    }
+                    .disabled(!navigationModel.canAddPin)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 26, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .foregroundStyle(FlashTheme.text)
+                .background(FlashTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius))
+                .position(x: proxy.size.width - 66, y: min(top + 14, max(12, proxy.size.height - 12)))
+                .onHover { inside in
+                    hoveringActions = inside
+                    if !inside && !surfaceView.mouseOverSurface { hoveredBlock = nil }
+                }
+                .onDisappear { hoveringActions = false }
+                .help("Copy or pin this command")
+                .accessibilityLabel("Command Actions")
+                .accessibilityIdentifier("terminal-surface.block-actions.\(surfaceView.id.uuidString)")
+            }
         }
     }
 
@@ -80,8 +160,8 @@ struct FlashSurfaceNavigationOverlay: View {
                 scrollToBottomButton
             }
         }
-        .padding(.trailing, 18)
-        .padding(.bottom, 18)
+        .padding(.trailing, 12)
+        .padding(.bottom, 12)
     }
 
     private var pinRail: some View {
@@ -97,13 +177,13 @@ struct FlashSurfaceNavigationOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.trailing, 18)
-        .padding(.top, 18)
-        .padding(.bottom, 72)
+        .padding(.trailing, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 56)
     }
 
     private var pinControls: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 4) {
             addPinButton
 
             ForEach(navigationModel.pins) { pin in
@@ -116,11 +196,11 @@ struct FlashSurfaceNavigationOverlay: View {
         Button(action: scrollToBottom) {
             Image(systemName: "arrow.down.to.line")
                 .font(.system(size: 14, weight: .regular))
-                .frame(width: 36, height: 36)
+                .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isScrollToBottomHovered ? Color.primary : Color.secondary)
+        .foregroundStyle(isScrollToBottomHovered ? FlashTheme.text : FlashTheme.secondaryText)
         .background(controlBackground(isHovered: isScrollToBottomHovered))
         .disabled(!isScrollToBottomEnabled)
         .opacity(isScrollToBottomEnabled ? 1 : 0.48)
@@ -136,19 +216,13 @@ struct FlashSurfaceNavigationOverlay: View {
 
     private var addPinButton: some View {
         Button(action: addPin) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 13, weight: .regular))
-
-                Image(systemName: "plus.circle.fill")
-                    .font(.system(size: 9, weight: .regular))
-                    .offset(x: 2, y: 2)
-            }
-            .frame(width: 34, height: 34)
-            .contentShape(Rectangle())
+            Image(systemName: "pin")
+                .font(.system(size: 13))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isAddPinHovered ? Color.primary : Color.secondary)
+        .foregroundStyle(isAddPinHovered ? FlashTheme.text : FlashTheme.secondaryText)
         .background(controlBackground(isHovered: isAddPinHovered))
         .disabled(!isPinningAvailable || !navigationModel.canAddPin)
         .opacity(isPinningAvailable && navigationModel.canAddPin ? 1 : 0.48)
@@ -173,13 +247,13 @@ struct FlashSurfaceNavigationOverlay: View {
                     .font(.system(size: 11, weight: .regular))
 
                 Text(verbatim: "\(pin.number)")
-                    .font(.system(size: 11, weight: .regular, design: .rounded))
+                    .font(FlashTheme.font(11, weight: .medium))
             }
-            .frame(width: 34, height: 30)
+            .frame(width: 28, height: 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+        .foregroundStyle(isHovered ? FlashTheme.text : FlashTheme.secondaryText)
         .background(controlBackground(isHovered: isHovered))
         .opacity(pin.isAvailable ? 1 : 0.48)
         .onHover { hovering in
@@ -207,17 +281,11 @@ struct FlashSurfaceNavigationOverlay: View {
     }
 
     private func controlBackground(isHovered: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(
-                Color(nsColor: .windowBackgroundColor)
-                    .opacity(isHovered ? 0.90 : 0.78)
-            )
+        let shape = RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+        return shape
+            .fill(isHovered ? FlashTheme.selection : FlashTheme.surface.opacity(0.92))
             .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(
-                        Color.primary.opacity(isHovered ? 0.24 : 0.15),
-                        lineWidth: 1
-                    )
+                shape.strokeBorder(isHovered ? FlashTheme.selectionBorder : FlashTheme.border, lineWidth: 1)
             }
     }
 
@@ -321,5 +389,29 @@ struct FlashSurfaceNavigationOverlay: View {
             total: scrollbar.total,
             length: scrollbar.len
         )
+    }
+}
+
+extension Ghostty.SurfaceView {
+    func copyLastBlock(output: Bool) {
+        copyBlock(nil, part: output ? .output : .command)
+    }
+
+    func copyBlock(_ target: ghostty_command_block_s?, part: FlashBlockPart) {
+        // Never touch the pasteboard when there is no matching completed
+        // command, when the output is empty or when the screen has changed.
+        guard !passwordInput else { return }
+        guard let text = surfaceModel?.blockText(target, part: part) else {
+            let message = part == .output ? "No output available to copy" : "No completed command available"
+            NotificationCenter.default.post(
+                name: .flashBlockCopyFailed, object: self, userInfo: ["message": message]
+            )
+            return
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        if board.setString(text, forType: .string) {
+            NotificationCenter.default.post(name: .flashTerminalSelectionCopied, object: self)
+        }
     }
 }

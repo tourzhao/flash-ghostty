@@ -1162,12 +1162,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     ) {
         if usesSessionSidebar {
             let size = CGFloat(TerminalSessionSidebarPreferences.storedSessionFontSize)
-            if let titleFontName = surfaceConfig.windowTitleFontFamily {
-                window.titlebarFont = NSFont(name: titleFontName, size: size)
-                    ?? NSFont.systemFont(ofSize: size, weight: .regular)
-            } else {
-                window.titlebarFont = NSFont.systemFont(ofSize: size, weight: .regular)
-            }
+            window.titlebarFont = surfaceConfig.windowTitleFontFamily.flatMap { NSFont(name: $0, size: size) }
+                ?? FlashTheme.interfaceFont(size)
         } else if let titleFontName = surfaceConfig.windowTitleFontFamily {
             window.titlebarFont = NSFont(name: titleFontName, size: NSFont.systemFontSize)
         } else {

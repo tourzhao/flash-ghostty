@@ -6,6 +6,7 @@ import Foundation
 /// away from the main actor.
 struct FlashFileBrowserPresentationSort: Equatable, Sendable {
     enum Field: Equatable, Sendable {
+        case project
         case name
         case modificationDate
     }
@@ -19,6 +20,8 @@ struct FlashFileBrowserPresentationSort: Equatable, Sendable {
         field: .modificationDate,
         direction: .descending
     )
+
+    static let projectOrder = Self(field: .project, direction: .ascending)
 
     let field: Field
     let direction: Direction
@@ -160,7 +163,10 @@ enum FlashFileBrowserPresentationProjector {
     ) -> Bool {
         let primaryOrder: ComparisonResult
         switch sort.field {
-        case .name:
+        case .project, .name:
+            if sort.field == .project, lhs.isNavigableFolder != rhs.isNavigableFolder {
+                return lhs.isNavigableFolder
+            }
             primaryOrder = lhs.displayName.localizedStandardCompare(rhs.displayName)
         case .modificationDate:
             primaryOrder = lhs.listModificationDateSortValue.compare(
@@ -286,6 +292,7 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
 
     init(
         selectedTypes: Set<FlashFileBrowserFileType> = [],
+        sort: FlashFileBrowserPresentationSort = .defaultOrder,
         searchDebounceDuration: Duration = .milliseconds(150),
         worker: FlashFileBrowserPresentationWorker = .init()
     ) {
@@ -295,7 +302,7 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
             query: "",
             selectedTypes: selectedTypes,
             revealedItemID: nil,
-            sort: .defaultOrder
+            sort: sort
         )
         self.searchDebounceDuration = searchDebounceDuration
         self.worker = worker
@@ -313,6 +320,13 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
         sourceRevision: UInt? = nil
     ) {
         let directoryPath = normalizedDirectoryPath(directory)
+        // Reveal already installed this exact source. A delayed SwiftUI
+        // notification must not supersede its pending selection and scroll.
+        if let sourceRevision, sourceRevision == lastSourceRevision,
+           directoryPath == input.directoryPath, input.revealedItemID != nil,
+           pendingProjection?.completion != nil || runningProjectionGeneration == generation.current {
+            return
+        }
         if input.directoryPath != directoryPath {
             input.revealedItemID = nil
             clearSnapshotIfNeeded()

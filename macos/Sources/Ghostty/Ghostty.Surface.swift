@@ -218,6 +218,37 @@ extension Ghostty {
             ScrollbarSnapshot(c: ghostty_surface_scrollbar(surface))
         }
 
+        @MainActor
+        func commandBlock(at y: Double) -> ghostty_command_block_s? {
+            var block = ghostty_command_block_s()
+            guard ghostty_surface_command_block(surface, y, &block) else { return nil }
+            return block
+        }
+
+        @MainActor
+        func pinBlock(_ target: ghostty_command_block_s) -> UInt64 {
+            var block = target
+            return ghostty_surface_bookmark_block(surface, &block)
+        }
+
+        @MainActor
+        func blockText(_ target: ghostty_command_block_s?, part: FlashBlockPart) -> String? {
+            var command = ghostty_string_s()
+            var output = ghostty_string_s()
+            func read(_ block: UnsafePointer<ghostty_command_block_s>?) -> Bool {
+                if part == .command {
+                    return ghostty_surface_read_block(surface, block, &command, nil)
+                }
+                return ghostty_surface_read_block(surface, block, &command, &output)
+            }
+            if var block = target {
+                guard read(&block) else { return nil }
+            } else {
+                guard read(nil) else { return nil }
+            }
+            return part.text(command: AllocatedString(command).string, output: AllocatedString(output).string)
+        }
+
         /// Scroll to a saved history row only if pruning, reflow, and active
         /// screen identity still match the snapshot that created the pin.
         @MainActor

@@ -540,6 +540,15 @@ typedef struct {
   uint64_t screen_identity;
 } ghostty_surface_scrollbar_s;
 
+// A completed shell command in the current viewport. Coordinates are in
+// points from the top. Its identity is rechecked before each action.
+typedef struct {
+  double top;
+  double bottom;
+  uint64_t identity;
+  uint32_t row;
+} ghostty_command_block_s;
+
 typedef enum {
   GHOSTTY_SURFACE_BOOKMARK_INVALID = 0,
   GHOSTTY_SURFACE_BOOKMARK_INACTIVE = 1,
@@ -1156,9 +1165,15 @@ GHOSTTY_API void ghostty_config_free(ghostty_config_t);
 GHOSTTY_API ghostty_config_t ghostty_config_clone(ghostty_config_t);
 GHOSTTY_API void ghostty_config_load_cli_args(ghostty_config_t);
 GHOSTTY_API void ghostty_config_load_file(ghostty_config_t, const char*);
+// Select a theme before finalization. Call before user files and CLI args to
+// supply a product default; later theme values (including empty) take precedence.
+GHOSTTY_API bool ghostty_config_load_theme(ghostty_config_t, const char*);
 GHOSTTY_API void ghostty_config_load_default_files(ghostty_config_t);
 GHOSTTY_API void ghostty_config_load_recursive_files(ghostty_config_t);
 GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
+// Set a copied host fallback before finalization; explicit config/theme fonts
+// take precedence. NULL or an empty string restores the core's normal fallback.
+GHOSTTY_API bool ghostty_config_set_default_font_family(ghostty_config_t, const char*);
 GHOSTTY_API bool ghostty_config_get(ghostty_config_t, void*, const char*, uintptr_t);
 GHOSTTY_API ghostty_input_trigger_s ghostty_config_trigger(ghostty_config_t,
                                                               const char*,
@@ -1201,6 +1216,12 @@ GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
 GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
 GHOSTTY_API ghostty_surface_scrollbar_s ghostty_surface_scrollbar(ghostty_surface_t);
+GHOSTTY_API bool ghostty_surface_command_block(ghostty_surface_t, double, ghostty_command_block_s*);
+// A null target selects the last completed block. Free both returned strings
+// with ghostty_string_free. A null output pointer skips output extraction.
+GHOSTTY_API bool ghostty_surface_read_block(ghostty_surface_t, const ghostty_command_block_s*,
+                                            ghostty_string_s*, ghostty_string_s*);
+GHOSTTY_API uint64_t ghostty_surface_bookmark_block(ghostty_surface_t, const ghostty_command_block_s*);
 // Capture the visible top-left (including the live screen). At most five
 // bookmarks exist per surface. IDs are surface-scoped; zero means failure.
 GHOSTTY_API uint64_t ghostty_surface_bookmark_create(ghostty_surface_t);

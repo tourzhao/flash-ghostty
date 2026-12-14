@@ -35,6 +35,7 @@ pub const CharsetSlot = charsets.Slots;
 pub const CharsetActiveSlot = charsets.ActiveSlot;
 pub const charsetTable = charsets.table;
 pub const Cell = page.Cell;
+pub const CommandBlock = @import("CommandBlock.zig");
 pub const Coordinate = point.Coordinate;
 pub const CSI = Parser.Action.CSI;
 pub const DCS = Parser.Action.DCS;

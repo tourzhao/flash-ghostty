@@ -23,6 +23,7 @@ struct FlashFileBrowserExternalReloadPolicy {
 
 enum FlashFileBrowserModelError: LocalizedError, Equatable {
     case workingDirectoryUnavailable
+    case locationChanged
     case itemIsNotFolder
     case itemUnavailable
     case nothingToPaste
@@ -31,6 +32,8 @@ enum FlashFileBrowserModelError: LocalizedError, Equatable {
         switch self {
         case .workingDirectoryUnavailable:
             "The session working directory is not available yet."
+        case .locationChanged:
+            "The folder changed. Start again in the intended folder."
         case .itemIsNotFolder:
             "Only folders inside the session working directory can be browsed."
         case .itemUnavailable:

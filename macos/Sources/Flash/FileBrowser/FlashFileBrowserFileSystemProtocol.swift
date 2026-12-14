@@ -68,6 +68,12 @@ protocol FlashFileBrowserFileSystem: Sendable {
         allowedRoot: URL
     ) async -> Bool
 
+    func createFile(
+        named name: String,
+        in directory: URL,
+        allowedRoot: URL
+    ) async throws -> URL
+
     func createFolder(
         named name: String,
         in directory: URL,

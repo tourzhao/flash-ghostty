@@ -26,6 +26,19 @@ struct FileBrowserProjectionTests {
     }
 
     @Test
+    func projectOrderGroupsFoldersFirstWithNaturalNames() {
+        let input = makeInput(items: [
+            makeItem("a.swift", inode: 1),
+            makeItem("File10", inode: 2, isDirectory: true),
+            makeItem("File2", inode: 3, isDirectory: true),
+        ], sort: .projectOrder)
+
+        #expect(FlashFileBrowserPresentationProjector.project(input).snapshot.items.map(\.name) == [
+            "File2", "File10", "a.swift",
+        ])
+    }
+
+    @Test
     func nameOrderUsesFinderStyleNumericComparisonInBothDirections() {
         let items = [
             makeItem("file10", inode: 1),
@@ -441,6 +454,28 @@ private actor AsyncProjectionProbe {
 
 @Suite @MainActor
 struct FileBrowserPresentationStoreTests {
+    @Test
+    func duplicateRevisionWhileRevealingPreservesSelectionAndScroll() async {
+        let directory = URL(fileURLWithPath: "/tmp/Projection-Sharing")
+        let probe = AsyncProjectionProbe()
+        let store = FlashFileBrowserPresentationStore(worker: .init { input in
+            _ = await probe.project(input)
+            return FlashFileBrowserPresentationProjector.project(input)
+        })
+        let target = makeItem("source.swift", inode: 1, directory: directory)
+        let reveal = Task {
+            await store.presentRevealedItem(
+                target.id, items: [target], directory: directory, sourceRevision: 42
+            )
+        }
+        #expect(await probe.waitForProjectionStart())
+        store.setSource(items: [target], directory: directory, sourceRevision: 42)
+        await probe.releaseFirstProjection()
+        let snapshot = await reveal.value
+        #expect(snapshot?.rowByItemID[target.id] == 0)
+        #expect(store.projectionStartCount == 1)
+    }
+
     @Test
     func revealWithTheSameSourceRevisionReusesPreparedRows() async {
         let directory = URL(fileURLWithPath: "/tmp/Projection-Revision")

@@ -1,26 +1,37 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 
 struct TerminalSessionSidebar: View {
     @ObservedObject private var controller: TerminalController
+    @ObservedObject private var workspace: SessionWorkspace
     @Binding private var sessionFontSize: Double
+    @Binding private var sessionRowHeight: Double
     private let refreshGeneration: UInt
-    @State private var searchText = ""
+    @State private var searchRevision: UInt = 0
     @State private var isFontSizePopoverPresented = false
+    @FocusState private var isSearchFocused: Bool
 
     init(
         controller: TerminalController,
         sessionFontSize: Binding<Double>,
+        sessionRowHeight: Binding<Double>,
         refreshGeneration: UInt
     ) {
         _controller = ObservedObject(wrappedValue: controller)
+        _workspace = ObservedObject(wrappedValue: controller.sessionWorkspace)
         _sessionFontSize = sessionFontSize
+        _sessionRowHeight = sessionRowHeight
         self.refreshGeneration = refreshGeneration
     }
 
     private var effectiveSessionFontSize: Double {
         TerminalSessionSidebarPreferences.sessionFontSize(sessionFontSize)
+    }
+
+    private var effectiveSessionRowHeight: Double {
+        TerminalSessionSidebarPreferences.sessionRowHeight(sessionRowHeight)
     }
 
     private var sessionControllers: [TerminalController] {
@@ -36,36 +47,19 @@ struct TerminalSessionSidebar: View {
         let visibleSessions = filteredSessions(sessions)
 
         VStack(spacing: 0) {
-            header(sessionCount: sessions.count)
-            searchField
-
-            Divider()
-                .padding(.top, 10)
+            header(visibleSessions: visibleSessions)
 
             if visibleSessions.isEmpty {
                 emptySearchResult
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(visibleSessions, id: \.sessionID) { session in
-                            TerminalSessionSidebarRow(
-                                hostController: controller,
-                                sessionController: session,
-                                sessionMetadata: session.sessionMetadata,
-                                allControllers: sessions,
-                                isSelected: isSessionSelected(session),
-                                fontSize: effectiveSessionFontSize
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
-                }
-                .accessibilityIdentifier("terminal-session-sidebar.list")
+                sessionList(visibleSessions, all: sessions)
             }
         }
+        .onReceive(searchUpdates(sessions)) { searchRevision &+= 1 }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(FlashTheme.sidebar)
+        .foregroundStyle(FlashTheme.text)
+        .tint(FlashTheme.accent)
         // Establish a semantic boundary before assigning the identifier.
         // Without this, SwiftUI flattens the VStack and the outer
         // `terminal-session-root` identifier propagates to its children,
@@ -75,103 +69,174 @@ struct TerminalSessionSidebar: View {
         .accessibilityIdentifier("terminal-session-sidebar")
     }
 
-    @ViewBuilder
-    private func header(sessionCount: Int) -> some View {
-        HStack(spacing: 8) {
-            Text("Sessions")
-                .font(.system(size: 15, weight: .regular))
+    private struct RevealTarget: Equatable {
+        let id: SessionWorkspace.SessionID
+        let index: Int
+        let rowHeight: Double
+    }
 
-            Text("\(sessionCount)")
-                .font(.caption2.weight(.regular))
+    private func sessionList(_ visible: [TerminalController], all: [TerminalController]) -> some View {
+        let searchQuery = query
+        let index = visible.firstIndex(where: controller.isSessionSelectedFromSidebar) ?? 0
+        let target = RevealTarget(id: visible[index].sessionID, index: index, rowHeight: effectiveSessionRowHeight)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    ForEach(visible, id: \.sessionID) { session in
+                        TerminalSessionSidebarRow(
+                            hostController: controller,
+                            sessionController: session,
+                            sessionMetadata: session.sessionMetadata,
+                            allControllers: all,
+                            isSelected: controller.isSessionSelectedFromSidebar(session),
+                            fontSize: effectiveSessionFontSize,
+                            rowHeight: effectiveSessionRowHeight,
+                            searchQuery: searchQuery
+                        )
+                    }
+                }
+                .padding([.horizontal, .bottom], 8)
+                .padding(.top, 4)
+            }
+            .accessibilityIdentifier("terminal-session-sidebar.list")
+            .task(id: target) {
+                // Give the remounted lazy stack a layout pass before resolving
+                // the selected row. A nil anchor keeps visible rows in place.
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(target.id)
+            }
+        }
+    }
+
+    private func header(visibleSessions: [TerminalController]) -> some View {
+        HStack(spacing: 4) {
+            searchField
+                .onSubmit {
+                    if !query.isEmpty, let first = visibleSessions.first {
+                        controller.selectSessionFromSidebar(first)
+                    }
+                    returnFocusToTerminal()
+                }
+                .onExitCommand {
+                    workspace.sidebarSearch = ""
+                    returnFocusToTerminal()
+                }
+
+            Text("\(visibleSessions.count)")
+                .font(FlashTheme.font(10))
                 .monospacedDigit()
-                .foregroundStyle(Color(nsColor: .systemPurple))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule()
-                        .fill(Color(nsColor: .systemPurple).opacity(0.14))
-                )
-                .accessibilityLabel("\(sessionCount) sessions")
+                .foregroundStyle(FlashTheme.secondaryText)
+                .fixedSize()
+                .accessibilityLabel("\(visibleSessions.count) sessions")
                 .accessibilityIdentifier("terminal-session-sidebar.count")
-
-            Spacer(minLength: 8)
 
             fontSizeButton
 
-            Button {
-                controller.newSessionFromSidebar()
+            Menu {
+                Button {
+                    workspace.sidebarSearch = ""
+                    controller.newSessionFromSidebar()
+                } label: {
+                    Label("New Terminal Tab", systemImage: "terminal")
+                }
+                Button {
+                    controller.newWindow(nil)
+                } label: {
+                    Label("New Window", systemImage: "macwindow")
+                }
+                Divider()
+                Button {
+                    controller.splitRight(controller)
+                } label: {
+                    Label("Split Right", systemImage: "rectangle.split.2x1")
+                }
+                Button {
+                    controller.splitDown(controller)
+                } label: {
+                    Label("Split Down", systemImage: "rectangle.split.1x2")
+                }
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(Color(nsColor: .systemBlue))
+                    .foregroundStyle(FlashTheme.secondaryText)
                     .frame(width: 24, height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .systemBlue).opacity(0.14))
-                    )
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("New Session")
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .tint(FlashTheme.secondaryText)
+            .fixedSize()
+            .help("New terminal tab, window, or split")
             .accessibilityLabel("New Session")
             .accessibilityIdentifier("terminal-session-sidebar.new")
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 8)
+        .frame(height: FlashTheme.toolbarHeight)
     }
 
     private var fontSizeButton: some View {
         Button {
             isFontSizePopoverPresented.toggle()
         } label: {
-            Image(systemName: "textformat.size")
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(Color(nsColor: .systemPurple))
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 13))
+                .foregroundStyle(FlashTheme.secondaryText)
                 .frame(width: 24, height: 24)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color(nsColor: .systemPurple).opacity(0.14))
+                    isFontSizePopoverPresented ? FlashTheme.selection : .clear,
+                    in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isFontSizePopoverPresented, arrowEdge: .bottom) {
-            TerminalSessionFontSizePopover(
+            TerminalSessionAppearancePopover(
                 value: effectiveSessionFontSize,
-                onCommit: { value in
-                    sessionFontSize = value
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak controller] in
-                        controller?.sessionSidebarFontSizeDidChange()
+                rowHeight: effectiveSessionRowHeight,
+                onCommit: { fontSize, rowHeight in
+                    if let rowHeight { sessionRowHeight = rowHeight }
+                    if let fontSize {
+                        sessionFontSize = fontSize
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak controller = controller] in
+                            controller?.sessionSidebarFontSizeDidChange()
+                        }
                     }
                 }
             )
         }
-        .help("Adjust Session Text Size")
-        .accessibilityLabel("Adjust Session Text Size")
+        .help("Session appearance: text size and card height")
+        .accessibilityLabel("Session Appearance")
         .accessibilityIdentifier("terminal-session-sidebar.font-size")
     }
 
     private var searchField: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(FlashTheme.secondaryText)
                 .accessibilityHidden(true)
 
-            TextField("Search sessions", text: $searchText)
+            TextField(
+                "Search sessions",
+                text: $workspace.sidebarSearch,
+                prompt: Text("Search").foregroundColor(FlashTheme.secondaryText)
+            )
                 .textFieldStyle(.plain)
-                .font(.system(size: 12))
+                .font(FlashTheme.font(12))
+                .focused($isSearchFocused)
+                .help("Search by name, directory, tool, or last instruction")
                 .accessibilityLabel("Search Sessions")
                 .accessibilityIdentifier("terminal-session-sidebar.search")
 
-            if !searchText.isEmpty {
+            if !workspace.sidebarSearch.isEmpty {
                 Button {
-                    searchText = ""
+                    workspace.sidebarSearch = ""
+                    isSearchFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(FlashTheme.secondaryText)
                 }
                 .buttonStyle(.plain)
                 .help("Clear Search")
@@ -179,17 +244,17 @@ struct TerminalSessionSidebar: View {
                 .accessibilityIdentifier("terminal-session-sidebar.clear-search")
             }
         }
-        .padding(.horizontal, 9)
-        .frame(height: 30)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: 24)
         .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(Color.primary.opacity(0.065))
+            isSearchFocused ? FlashTheme.field : .clear,
+            in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .padding(.horizontal, 10)
+        .overlay {
+            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                .strokeBorder(isSearchFocused ? FlashTheme.accent : .clear)
+        }
     }
 
     private var emptySearchResult: some View {
@@ -202,15 +267,16 @@ struct TerminalSessionSidebar: View {
                 .accessibilityHidden(true)
 
             Text("No matching sessions")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                .font(FlashTheme.font(12))
+                .foregroundStyle(FlashTheme.secondaryText)
 
-            if !searchText.isEmpty {
+            if !workspace.sidebarSearch.isEmpty {
                 Button("Clear Search") {
-                    searchText = ""
+                    workspace.sidebarSearch = ""
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(.accentColor)
+                .font(FlashTheme.font(12))
+                .foregroundStyle(FlashTheme.accent)
                 .accessibilityIdentifier("terminal-session-sidebar.empty-clear-search")
             }
 
@@ -221,50 +287,115 @@ struct TerminalSessionSidebar: View {
         .accessibilityIdentifier("terminal-session-sidebar.empty")
     }
 
-    private func filteredSessions(_ sessions: [TerminalController]) -> [TerminalController] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return sessions }
-
-        return sessions.filter { session in
-            let title = TerminalSessionName.displayName(for: session.titleOverride)
-            return title.localizedCaseInsensitiveContains(query)
-        }
+    private var query: String {
+        workspace.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func isSessionSelected(_ session: TerminalController) -> Bool {
-        controller.isSessionSelectedFromSidebar(session)
+    private func returnFocusToTerminal() {
+        isSearchFocused = false
+        controller.restoreTerminalFocusAfterSidebarRename()
+    }
+
+    private func filteredSessions(_ sessions: [TerminalController]) -> [TerminalController] {
+        let query = query
+        guard !query.isEmpty else { return sessions }
+
+        _ = searchRevision
+        return sessions.filter { $0.sidebarLabel.matches(query) }
+    }
+
+    /// Filtered-out sessions have no mounted row to observe changes. Watch
+    /// just their searchable properties, and only during a search.
+    private func searchUpdates(_ sessions: [TerminalController]) -> AnyPublisher<Void, Never> {
+        let query = query
+        guard !query.isEmpty else { return Empty().eraseToAnyPublisher() }
+        return Publishers.MergeMany(sessions.map { session in
+            let metadata = session.sessionMetadata
+            return Publishers.CombineLatest4(
+                session.$titleOverride, metadata.$workingDirectory, metadata.$lastInstruction, metadata.$tool
+            )
+            .map { name, directory, instruction, tool in
+                TerminalSessionSidebarLabel(
+                    name: name, tool: tool, instruction: instruction, directory: directory
+                ).matches(query)
+            }
+            // Only membership changes need to rebuild the entire list. The
+            // visible rows already observe their own metadata directly.
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+        })
+        .receive(on: DispatchQueue.main)
+        .eraseToAnyPublisher()
     }
 }
 
-/// Keeps font-size adjustments inside the popover's own AttributeGraph. The
-/// main sidebar receives one committed value only after the popover has fully
-/// closed, so changing text metrics cannot re-enter the presenting layout.
-private struct TerminalSessionFontSizePopover: View {
+extension TerminalController {
+    var sidebarLabel: TerminalSessionSidebarLabel {
+        TerminalSessionSidebarLabel(
+            name: titleOverride,
+            tool: sessionMetadata.tool,
+            instruction: sessionMetadata.lastInstruction,
+            directory: sessionMetadata.workingDirectory
+        )
+    }
+}
+
+/// Stages layout changes until the popover closes, avoiding reentrant layout
+/// of the SwiftUI view that presents it. Only changed preferences are committed.
+private struct TerminalSessionAppearancePopover: View {
     @Environment(\.dismiss) private var dismiss
 
     private let initialValue: Double
-    private let onCommit: (Double) -> Void
+    private let initialRowHeight: Double
+    private let onCommit: (Double?, Double?) -> Void
     @State private var draftValue: Double
+    @State private var draftRowHeight: Double
 
-    init(value: Double, onCommit: @escaping (Double) -> Void) {
+    init(value: Double, rowHeight: Double, onCommit: @escaping (Double?, Double?) -> Void) {
         let value = TerminalSessionSidebarPreferences.sessionFontSize(value)
+        let rowHeight = TerminalSessionSidebarPreferences.sessionRowHeight(rowHeight)
         self.initialValue = value
+        self.initialRowHeight = rowHeight
         self.onCommit = onCommit
         _draftValue = State(initialValue: value)
+        _draftRowHeight = State(initialValue: rowHeight)
     }
 
     private var effectiveValue: Double {
         TerminalSessionSidebarPreferences.sessionFontSize(draftValue)
     }
 
+    private var effectiveRowHeight: Double {
+        TerminalSessionSidebarPreferences.sessionRowHeight(draftRowHeight)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Session Text Size")
-                .font(.system(size: 13, weight: .regular))
+            Text("Session Appearance")
+                .font(FlashTheme.font(12, weight: .medium))
+
+            HStack {
+                Text("Density")
+                    .font(FlashTheme.font(12))
+                Spacer()
+                Picker("Density", selection: $draftRowHeight) {
+                    Text("Compact").tag(TerminalSessionSidebarPreferences.defaultSessionRowHeight)
+                    Text("Expanded").tag(TerminalSessionSidebarPreferences.expandedSessionRowHeight)
+                    if effectiveRowHeight != TerminalSessionSidebarPreferences.defaultSessionRowHeight &&
+                        effectiveRowHeight != TerminalSessionSidebarPreferences.expandedSessionRowHeight {
+                        Text("Custom").tag(effectiveRowHeight)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .accessibilityIdentifier("terminal-session-sidebar.density")
+            }
 
             HStack(spacing: 8) {
                 Text("Session text")
-                    .font(.system(size: 11, weight: .regular))
+                    .font(FlashTheme.font(12))
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 controlButton(
@@ -280,9 +411,9 @@ private struct TerminalSessionFontSizePopover: View {
                 )
 
                 Text("\(TerminalSessionSidebarPreferences.label(for: effectiveValue)) pt")
-                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                    .font(FlashTheme.monoFont(11))
                     .monospacedDigit()
-                    .frame(width: 45)
+                    .frame(width: 50)
                     .accessibilityLabel("Session text font size")
                     .accessibilityValue(
                         "\(TerminalSessionSidebarPreferences.label(for: effectiveValue)) points"
@@ -316,12 +447,13 @@ private struct TerminalSessionFontSizePopover: View {
                 )
             }
 
-            Text(
-                "Applies to session names, working directory, and window title " +
-                    "in every sidebar window after this popover closes."
-            )
-            .font(.system(size: 10, weight: .regular))
-            .foregroundStyle(.secondary)
+            Divider()
+            rowHeightControl
+
+            Text("Changes apply to all sessions when you close this panel. Expanded cards show the working directory and last instruction together.")
+                .font(FlashTheme.font(11))
+                .foregroundStyle(FlashTheme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack {
                 Spacer()
@@ -333,15 +465,50 @@ private struct TerminalSessionFontSizePopover: View {
             }
         }
         .padding(14)
-        .frame(width: 290)
+        .frame(width: 310)
+        .background(FlashTheme.surface)
+        .foregroundStyle(FlashTheme.text)
+        .tint(FlashTheme.accent)
         .accessibilityIdentifier("terminal-session-sidebar.font-size.popover")
         .onDisappear {
             let value = effectiveValue
-            guard value != initialValue else { return }
+            let rowHeight = effectiveRowHeight
+            guard value != initialValue || rowHeight != initialRowHeight else { return }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                onCommit(value)
+                onCommit(value != initialValue ? value : nil, rowHeight != initialRowHeight ? rowHeight : nil)
             }
+        }
+    }
+
+    private var rowHeightControl: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Session card height")
+                    .font(FlashTheme.font(12))
+                Spacer()
+                Text("\(TerminalSessionSidebarPreferences.label(for: effectiveRowHeight)) pt")
+                    .font(FlashTheme.monoFont(11))
+                    .foregroundStyle(FlashTheme.secondaryText)
+                    .accessibilityLabel("Session card height")
+                    .accessibilityValue("\(TerminalSessionSidebarPreferences.label(for: effectiveRowHeight)) points")
+                    .accessibilityIdentifier("terminal-session-sidebar.row-height.value")
+                controlButton(
+                    systemName: "arrow.counterclockwise",
+                    help: "Reset Session card height",
+                    identifier: "terminal-session-sidebar.row-height.reset"
+                ) {
+                    draftRowHeight = TerminalSessionSidebarPreferences.defaultSessionRowHeight
+                }
+                .disabled(effectiveRowHeight == TerminalSessionSidebarPreferences.defaultSessionRowHeight)
+            }
+            Slider(
+                value: $draftRowHeight,
+                in: TerminalSessionSidebarPreferences.sessionRowHeightRange,
+                step: TerminalSessionSidebarPreferences.rowHeightStep
+            )
+            .accessibilityLabel("Session card height")
+            .accessibilityIdentifier("terminal-session-sidebar.row-height.slider")
         }
     }
 
@@ -357,7 +524,7 @@ private struct TerminalSessionFontSizePopover: View {
                 .frame(width: 22, height: 22)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.primary.opacity(0.08))
+                        .fill(FlashTheme.elevatedSurface)
                 )
                 .contentShape(Rectangle())
         }

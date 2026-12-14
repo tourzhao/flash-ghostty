@@ -2873,7 +2873,13 @@ pub fn cursorSetSemanticContent(self: *Screen, t: union(enum) {
             cursor.semantic_content = .prompt;
             cursor.semantic_content_clear_eol = false;
             cursor.page_row.semantic_prompt = switch (kind) {
-                .initial, .right => .prompt,
+                .initial => .prompt,
+                // ZLE draws the right prompt on the last line of PS1.
+                // It must not split a multiline prompt into two commands.
+                .right => if (cursor.page_row.semantic_prompt == .prompt_continuation)
+                    .prompt_continuation
+                else
+                    .prompt,
                 .continuation, .secondary => .prompt_continuation,
             };
         },

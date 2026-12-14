@@ -53,7 +53,7 @@ their files and output.
    named session in the left sidebar with its detected tool, activity, and
    latest detected instruction. The selected terminal's working directory is
    shown in the header above it.
-2. Use the folder button in the working-directory header to show or hide the
+2. Use the right sidebar button in the working-directory header to show or hide the
    right file browser for the selected session. It follows the focused
    terminal's working directory automatically when you run `cd`, including
    `cd ..` and `cd -` in the default zsh shell.
@@ -78,12 +78,16 @@ Each row can show:
   content; and
 - familiar terminal signals such as a bell and tab color.
 
-From the sidebar you can create, select, search by name, rename, and close
-sessions, including closing the sessions to the right or every other session.
-Session ordering and selection stay aligned with the underlying native tab
-group. The sidebar width and session text size are adjustable. The selected
-terminal's shell-reported working directory appears in a separate header above
-the terminal.
+Search by name, directory, tool, or last instruction. Press Return to open
+the first match or Escape to clear the filter. Double-click a session to
+rename it. The sliders button offers **Compact**, **Expanded**, and custom
+card heights. Session order stays aligned with the native tab group.
+
+Click the directory above the terminal to copy its path, or right-click it
+to reveal it in Finder. The header also provides search and split controls
+when space permits. Press `⌘P` or `⇧⌘P` to open the command palette. Use
+`sessions:` to find a session or pane and `actions:` to find an operation
+by name or shortcut.
 
 Activity indicators are deliberately observational. FLASH-Ghostty uses local
 process, title, progress, and terminal-content evidence; it does not require a
@@ -114,27 +118,23 @@ Changed-PID discovery preserves fast first rounds while lookup is pending, but
 same-PID `exec` launches or agents that exit before identification can still be
 missed. See [behavior, limitations, and validation](flash/session-attention.md).
 
-### A Finder-style file browser tied to each session
+### A project file browser tied to each session
 
 Open the file sidebar to browse the selected session's shell-reported working
 directory without leaving the terminal. It follows that session as the working
 directory changes. The selected file-type filters belong to the session and
 are restored with it.
 
-The browser includes:
+The default list puts folders first. Click a folder arrow to descend into it.
+The sidebar shows up to three levels of the current branch. Use the directory
+menu to jump to an ancestor, or switch to the details table at the bottom to
+sort by name or modification date.
 
-- back, forward, working-directory root, and refresh controls;
-- Name, Date Modified, and Kind columns, with sorting by name or modification
-  date;
-- filename search and exact file-type filters while keeping directories
-  navigable;
-- a hidden-file toggle and persistent per-session filter selection;
-- new folder, rename, duplicate, copy, paste, and Move to Trash actions;
-- multi-selection and standard macOS file-URL pasteboard interoperability with
-  Finder;
-- contextual Open, Show in Finder, and Copy Path actions, plus `⌘C`, `⌘V`, and
-  `⌘Delete` while the file list has focus; and
-- live directory refresh driven by FSEvents.
+Create a file or folder from the toolbar. Right-click to copy a relative or
+absolute path, rename, duplicate, or reveal an item in Finder. The browser
+supports multiple selection, Finder copy and paste, and live updates.
+When the list has focus, use `⌘↑` for the parent, `⌘↓` to open a selection,
+`⌘F` to filter by name, `⇧⌘.` for hidden files, and `⌘Delete` to trash items.
 
 File mutations are rooted in the directory the browser originally opened and
 revalidated before use. The implementation uses descriptor-anchored operations
@@ -163,6 +163,19 @@ Unsafe executable targets are reveal-only. Before an action is dispatched, the
 source window, session, surface, working-directory relationship, and file
 identity are checked again so a delayed menu action cannot silently act on a
 different session or substituted file.
+
+### Command blocks
+
+In a shell with OSC 133 prompt and input markers, hover over a completed
+command and click **…** to copy its command, output, or both. Choose
+**Pin Command** to bookmark its start. These pins share the five slots on
+the right edge. Use `⌘↑` and `⌘↓` to jump between prompts. The command
+palette also offers **Copy Last Command** and **Copy Last Output**.
+
+Actions require a following prompt. Draft input, alternate screens and apps
+with mouse reporting are excluded. The hover scan is limited to 2,048 rows.
+When the source has scrolled away or the output is empty, copying that
+output leaves the clipboard unchanged.
 
 ### Scrollback pins for long-running work
 
@@ -279,6 +292,55 @@ architecture. Some inherited documents still use the upstream Ghostty name
 where they describe the shared core.
 
 ## Configuration
+
+Open **FLASH-Ghostty → Settings…** (`⌘,`) and use `⌘F` to find a setting.
+Preview a font or hover over a theme before applying it. Adjust stroke
+weight, minimum contrast, inactive pane opacity, terminal colors,
+transparency, cursor and clipboard behavior, window layout, and session
+restoration. The Workspace category adjusts session-label size, both sidebar
+widths, session card height, and hidden files. Click **Apply** to save and reload.
+Click **Revert** to discard unapplied changes. Window layout changes apply to
+newly opened windows.
+
+Appearance → **Interface theme** offers **Light**, **Dark**, and **Follow system**
+for the session sidebar, file browser, settings, and window controls. Terminal
+color themes remain a separate choice. Use the sliders button beside the session
+search field to adjust text size and card height (48–200 pt). Click **Done** to
+apply both choices across sessions. Taller cards show more of the last
+instruction. Sessions without a previous instruction show the working directory
+when available.
+
+The sidebar defaults to 12 pt Roboto and 48 pt cards. The bundled dark theme
+uses Warp's default dark palette, 13 pt Hack, 16 pt line height, and 16 pt
+padding on all sides. To adjust terminal spacing, set `adjust-cell-height`,
+`window-padding-x`, or `window-padding-y` in your configuration. Choosing another
+terminal theme replaces these theme defaults. FLASH-Ghostty registers its
+bundled fonts only inside the app.
+
+In **Settings → Terminal → Shell**, **Two-line prompt** places the current
+directory and the last nonzero exit status above the input. This applies
+to new sessions with the standard macOS zsh prompt. Custom prompts keep
+their own appearance. **Start at the bottom** positions the first prompt
+near the bottom. Zsh still controls editing and scrolling, so clearing the
+screen can return the prompt to the top. To disable these options manually,
+set `macos-context-prompt = false` or `macos-prompt-at-bottom = false`.
+
+**Command dividers** toggles the thin line
+between commands. It follows primary prompt markers (OSC 133) from shell
+integration. Wrapped lines, continuation prompts, and alternate-screen apps
+get no extra rules. Dividers leave copied text, line numbers, and scrollback
+unchanged. To disable them in your configuration, set
+`macos-command-dividers = false`.
+
+Terminal choices made in this window are saved separately in
+`~/Library/Application Support/com.flashghostty.app/gui-config.ghostty`.
+They override manual configuration files, included files, and command-line
+values. Each setting's reset button removes that GUI override and restores
+configuration inheritance. Manual files and their comments remain untouched.
+With `GHOSTTY_CONFIG_PATH`, the GUI instead uses `<config-path>.gui.ghostty`.
+Launching with `--config-default-files=false` also disables default GUI settings.
+Workspace preferences retain their existing application defaults storage.
+The Advanced menu provides access to both configuration files in a text editor.
 
 FLASH-Ghostty keeps its runtime state separate from the official Ghostty app.
 On macOS, the primary user configuration is:

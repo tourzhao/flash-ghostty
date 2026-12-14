@@ -338,6 +338,14 @@ struct TerminalViewContainerTests {
 }
 
 struct TerminalSessionSidebarPreferencesTests {
+    @Test(arguments: [
+        (40.0, 48.0), (48.0, 48.0), (68.0, 68.0), (116.0, 116.0), (200.0, 200.0), (260.0, 200.0),
+        (Double.nan, 48.0), (Double.infinity, 48.0), (-Double.infinity, 48.0),
+    ])
+    func sessionCardHeightKeepsRenameControlsWithinSafeBounds(value: Double, expected: Double) {
+        #expect(TerminalSessionSidebarPreferences.sessionRowHeight(value) == expected)
+    }
+
     @Test func sessionFontSizeIsClampedAndRejectsNonFiniteValues() {
         #expect(TerminalSessionSidebarPreferences.sessionFontSize(8) == 9)
         #expect(TerminalSessionSidebarPreferences.sessionFontSize(13.5) == 13.5)
@@ -354,7 +362,7 @@ struct TerminalSessionSidebarPreferencesTests {
     }
 
     @Test func sidebarWidthIsSharedWithinSafeBounds() {
-        #expect(TerminalSessionSidebarPreferences.sidebarWidth(200) == 220)
+        #expect(TerminalSessionSidebarPreferences.sidebarWidth(180) == 200)
         #expect(TerminalSessionSidebarPreferences.sidebarWidth(312) == 312)
         #expect(TerminalSessionSidebarPreferences.sidebarWidth(400) == 360)
         #expect(
@@ -422,6 +430,29 @@ struct TerminalSessionNameTests {
 
     @Test func explicitSessionNamesAreTrimmedAndDisplayed() {
         #expect(TerminalSessionName.displayName(for: "  Sidebar work  ") == "Sidebar work")
+    }
+
+    @Test func automaticSidebarLabelsPreserveExplicitNames() {
+        let project = URL(fileURLWithPath: "/Users/example/project")
+        func label(_ title: String?, _ tool: TerminalSessionTool, _ directory: URL?) -> String {
+            TerminalSessionSidebarLabel(name: title, tool: tool, instruction: nil, directory: directory).title
+        }
+        #expect(label(nil, .terminal, nil) == "Blank")
+        #expect(label("   ", .terminal, project) == "project")
+        #expect(label(nil, .codex, project) == "Codex")
+        #expect(label("  Work  ", .claudeCode, project) == "Work")
+        #expect(label("Blank", .claudeCode, project) == "Blank")
+    }
+
+    @Test func searchIncludesMetadataHiddenByCompactLayout() {
+        let row = TerminalSessionSidebarLabel(
+            name: "Build", tool: .claudeCode, instruction: "检查测试",
+            directory: URL(fileURLWithPath: "/Users/example/project")
+        )
+        for query in ["", "bUILD", "检查", "Claude", "EXAMPLE/proj"] {
+            #expect(row.matches(query))
+        }
+        #expect(!row.matches("elsewhere"))
     }
 }
 

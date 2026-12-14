@@ -1977,6 +1977,74 @@ pub const CAPI = struct {
         return surface.core_surface.scrollbarSnapshot().snapshotCval();
     }
 
+    const CommandBlock = extern struct {
+        top: f64,
+        bottom: f64,
+        identity: u64,
+        row: u32,
+
+        fn resolve(self: *const CommandBlock, t: *terminal.Terminal) ?terminal.CommandBlock {
+            if (self.row >= t.rows) return null;
+            const pin = t.screens.active.pages.pin(.{ .viewport = .{ .y = self.row } }) orelse return null;
+            const block = terminal.CommandBlock.at(t, pin, terminal.CommandBlock.max_rows) orelse return null;
+            return if (block.identity == self.identity) block else null;
+        }
+    };
+
+    export fn ghostty_surface_command_block(surface: *Surface, y: f64, result: *CommandBlock) bool {
+        const core = &surface.core_surface;
+        const scale: f64 = surface.content_scale.y;
+        const height: f64 = @floatFromInt(core.size.cell.height);
+        const padding: f64 = @floatFromInt(core.size.padding.top);
+        if (height <= 0 or scale <= 0 or !std.math.isFinite(y)) return false;
+        const row = (y * scale - padding) / height;
+        core.renderer_state.mutex.lockUncancelable(global.io());
+        defer core.renderer_state.mutex.unlock(global.io());
+        const t = core.renderer_state.terminal;
+        if (!(row >= 0 and row < @as(f64, @floatFromInt(t.rows)))) return false;
+        const pages = &t.screens.active.pages;
+        const index: u32 = @intFromFloat(row);
+        const pin = pages.pin(.{ .viewport = .{ .y = index } }) orelse return false;
+        const block = terminal.CommandBlock.at(t, pin, 2048) orelse return false;
+        // The prompt can precede the viewport. Avoid walking to the end
+        // of scrollback to find a pin that isn't visible.
+        const first = index -| block.rows_before;
+        const bottom = @min(t.rows, index + block.rows_after + 1);
+        result.* = .{
+            .top = (padding + @as(f64, @floatFromInt(first)) * height) / scale,
+            .bottom = (padding + @as(f64, @floatFromInt(bottom)) * height) / scale,
+            .identity = block.identity,
+            .row = index,
+        };
+        return true;
+    }
+
+    export fn ghostty_surface_read_block(
+        surface: *Surface,
+        target: ?*const CommandBlock,
+        command: *String,
+        output: ?*String,
+    ) bool {
+        const core = &surface.core_surface;
+        core.renderer_state.mutex.lockUncancelable(global.io());
+        defer core.renderer_state.mutex.unlock(global.io());
+        const t = core.renderer_state.terminal;
+        const block = (if (target) |b| b.resolve(t) else terminal.CommandBlock.latest(t)) orelse return false;
+        const data = block.read(t.screens.active, global.alloc(), output != null) catch return false;
+        command.* = .fromSlice(data.command);
+        if (output) |out| out.* = if (data.output) |txt| .fromSlice(txt) else .empty;
+        return true;
+    }
+
+    export fn ghostty_surface_bookmark_block(surface: *Surface, target: *const CommandBlock) u64 {
+        const core = &surface.core_surface;
+        core.renderer_state.mutex.lockUncancelable(global.io());
+        defer core.renderer_state.mutex.unlock(global.io());
+        const t = core.renderer_state.terminal;
+        const block = target.resolve(t) orelse return 0;
+        return core.bookmarks.createAt(t, block.prompt) catch 0;
+    }
+
     export fn ghostty_surface_bookmark_create(surface: *Surface) u64 {
         return surface.core_surface.bookmarkCreate() catch |err| {
             log.warn("error creating terminal bookmark err={}", .{err});

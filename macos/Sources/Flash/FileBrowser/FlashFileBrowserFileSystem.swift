@@ -145,6 +145,44 @@ actor LocalFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
         return metadata.st_flags & UInt32(UF_HIDDEN) != 0
     }
 
+    /// Create an empty, non-executable file without following or replacing a
+    /// pre-existing entry. Never unlink by name after a failed postcondition.
+    func createFile(
+        named name: String,
+        in directory: URL,
+        allowedRoot: URL
+    ) throws -> URL {
+        let destination = try destination(named: name, in: directory)
+        let validated = try openValidatedDirectory(directory, allowedRoot: allowedRoot)
+        defer { Darwin.close(validated.descriptor) }
+        try runMutationHook(.directoryOpened, directory: directory)
+        try revalidateDirectoryDescriptor(validated, directory: directory, allowedRoot: allowedRoot)
+        let outcome = name.withCString { component in
+            callCapturingErrno {
+                Darwin.openat(
+                    validated.descriptor, component,
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW | O_RESOLVE_BENEATH,
+                    mode_t(0o666)
+                )
+            }
+        }
+        guard outcome.result >= 0 else {
+            if outcome.errorCode == EEXIST {
+                throw FlashFileBrowserFileSystemError.itemAlreadyExists(name)
+            }
+            throw posixError(outcome.errorCode)
+        }
+        defer { Darwin.close(outcome.result) }
+        try revalidateDirectoryDescriptor(validated, directory: directory, allowedRoot: allowedRoot)
+        var metadata = stat()
+        guard Darwin.fstat(outcome.result, &metadata) == 0,
+              metadata.st_mode & S_IFMT == S_IFREG,
+              entryIdentity(named: name, in: validated.descriptor) == identity(from: metadata) else {
+            throw FlashFileBrowserFileSystemError.itemIsNotCurrent
+        }
+        return destination
+    }
+
     func createFolder(
         named name: String,
         in directory: URL,
@@ -800,9 +838,9 @@ actor LocalFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
         !name.isEmpty &&
             name != "." &&
             name != ".." &&
-            !name.contains("/") &&
-            !name.contains(":") &&
-            !name.contains("\0")
+            !name.unicodeScalars.contains("/") &&
+            !name.unicodeScalars.contains(":") &&
+            !name.unicodeScalars.contains("\0")
     }
 
     func itemIdentity(at url: URL) -> FlashFileBrowserItemIdentity? {

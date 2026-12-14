@@ -165,6 +165,15 @@ extension FlashFileBrowserItem {
 }
 
 enum FlashFileBrowserPathPolicy {
+    /// Copy the name as shown in this session, without resolving a symlink
+    /// into an unrelated absolute location or treating sibling prefixes as roots.
+    static func relativePath(_ candidate: URL, in root: URL) -> String? {
+        let base = components(of: root)
+        let path = components(of: candidate)
+        guard path.starts(with: base) else { return nil }
+        return path.count == base.count ? "." : path.dropFirst(base.count).joined(separator: "/")
+    }
+
     /// Returns true when `candidate` is lexically inside `root`.
     ///
     /// Symlinks are deliberately not resolved: rename and trash must act on

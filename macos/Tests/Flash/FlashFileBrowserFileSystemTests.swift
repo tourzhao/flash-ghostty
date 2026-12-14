@@ -6,6 +6,39 @@ import Testing
 @Suite
 struct FlashFileBrowserFileSystemTests {
     @Test
+    func relativePathUsesSessionRootAndRejectsSiblingPrefixes() {
+        let root = URL(fileURLWithPath: "/work/project", isDirectory: true)
+        let child = root.appendingPathComponent("src/测试 #1.swift")
+        #expect(FlashFileBrowserPathPolicy.relativePath(child, in: root) == "src/测试 #1.swift")
+        #expect(FlashFileBrowserPathPolicy.relativePath(root, in: root) == ".")
+        let sibling = URL(fileURLWithPath: "/work/project-other/src/file.swift")
+        #expect(FlashFileBrowserPathPolicy.relativePath(sibling, in: root) == nil)
+    }
+
+    @Test
+    func newFileIsEmptyAndCannotOverwriteAnExistingEntry() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileSystem = LocalFlashFileBrowserFileSystem()
+        let file = try await fileSystem.createFile(named: "new.swift", in: root, allowedRoot: root)
+        #expect(try Data(contentsOf: file).isEmpty)
+        try Data("original".utf8).write(to: file)
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        for name in ["link", "new.swift"] {
+            await #expect(throws: FlashFileBrowserFileSystemError.itemAlreadyExists(name)) {
+                _ = try await fileSystem.createFile(named: name, in: root, allowedRoot: root)
+            }
+        }
+        #expect(try Data(contentsOf: file) == Data("original".utf8))
+        for name in ["", ".", "..", "../bad", "sub/\u{0301}name"] {
+            await #expect(throws: FlashFileBrowserFileSystemError.invalidName) {
+                _ = try await fileSystem.createFile(named: name, in: root, allowedRoot: root)
+            }
+        }
+    }
+
+    @Test
     func repeatedDescriptorEnumerationStartsAtTheBeginning() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

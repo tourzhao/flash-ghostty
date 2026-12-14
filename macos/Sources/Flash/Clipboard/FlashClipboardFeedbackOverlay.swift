@@ -4,6 +4,7 @@ import SwiftUI
 
 extension SwiftUI.Notification.Name {
     static let flashTerminalSelectionCopied = Self("com.flashghostty.terminalSelectionCopied")
+    static let flashBlockCopyFailed = Self("com.flashghostty.blockCopyFailed")
 }
 
 /// Brief, surface-local feedback for an explicit selection copy.
@@ -11,19 +12,25 @@ struct FlashClipboardFeedbackOverlay: View {
     let surfaceView: Ghostty.SurfaceView
 
     @State private var copyEventID: UUID?
+    @State private var copyError: String?
 
     var body: some View {
         ZStack {
             if copyEventID != nil {
-                Label("Copied to Clipboard", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .medium))
+                Label(copyError ?? "Copied to Clipboard", systemImage: copyError == nil ? "checkmark.circle.fill" : "info.circle")
+                    .font(FlashTheme.font(12, weight: .medium))
+                    .foregroundStyle(FlashTheme.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
+                    .background(FlashTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+                            .strokeBorder(FlashTheme.selectionBorder)
+                    }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Copied to Clipboard")
+                    .accessibilityLabel(copyError ?? "Copied to Clipboard")
                     .accessibilityIdentifier(
                         "terminal-surface.clipboard-feedback.\(surfaceView.id.uuidString)"
                     )
@@ -31,9 +38,10 @@ struct FlashClipboardFeedbackOverlay: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .padding(.horizontal, 12)
-        .padding(.bottom, 72)
+        .padding(.bottom, 56)
         .allowsHitTesting(false)
-        .onReceive(copyPublisher) { _ in
+        .onReceive(copyPublisher) { notification in
+            copyError = notification.userInfo?["message"] as? String
             copyEventID = UUID()
         }
         .task(id: copyEventID) {
@@ -51,6 +59,7 @@ struct FlashClipboardFeedbackOverlay: View {
     private var copyPublisher: AnyPublisher<SwiftUI.Notification, Never> {
         NotificationCenter.default
             .publisher(for: .flashTerminalSelectionCopied, object: surfaceView)
+            .merge(with: NotificationCenter.default.publisher(for: .flashBlockCopyFailed, object: surfaceView))
             .receive(on: DispatchQueue.main)
             .eraseToAnyPublisher()
     }

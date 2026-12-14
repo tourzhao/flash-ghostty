@@ -1,6 +1,28 @@
 import Combine
 import Foundation
 
+enum FlashBlockPart: CaseIterable {
+    case command, output, both
+
+    var title: String {
+        switch self {
+        case .command: return "Copy Command"
+        case .output: return "Copy Output"
+        case .both: return "Copy Command and Output"
+        }
+    }
+
+    func text(command: String, output: String) -> String? {
+        switch self {
+        case .command: return command.isEmpty ? nil : command
+        case .output: return output.isEmpty ? nil : output
+        case .both:
+            guard !command.isEmpty else { return nil }
+            return output.isEmpty ? command : command + "\n" + output
+        }
+    }
+}
+
 /// A surface-owned bookmark follows terminal content through output and reflow.
 /// Pins survive overlay reconstruction, but are not restored in a new surface.
 struct FlashSurfacePin: Equatable, Identifiable {
@@ -218,13 +240,13 @@ final class FlashSurfaceNavigationModel: ObservableObject {
     }
 
     @discardableResult
-    func addPin() -> FlashSurfacePinAddResult {
+    func addPin(create: (() -> UInt64)? = nil) -> FlashSurfacePinAddResult {
         refreshPins()
         guard let bookmarkSource else { return .unavailable }
         guard canAddPin else { return .full }
 
         // Capture the actual core viewport, never a queued scrollbar offset.
-        let bookmarkID = bookmarkSource.createBookmark()
+        let bookmarkID = create?() ?? bookmarkSource.createBookmark()
         guard bookmarkID != 0 else { return .unavailable }
         let resolution = bookmarkSource.resolveBookmark(bookmarkID)
         if resolution == .invalid {
@@ -295,10 +317,12 @@ final class FlashSurfaceNavigationModel: ObservableObject {
         pinState = FlashSurfacePinState()
     }
 
-    func updateGridSize(_ nextSize: FlashSurfaceGridSize) {
-        defer { gridSize = nextSize }
-        guard gridSize != nextSize else { return }
+    @discardableResult
+    func updateGridSize(_ nextSize: FlashSurfaceGridSize) -> Bool {
+        guard gridSize != nextSize else { return false }
+        gridSize = nextSize
         refreshPins()
+        return true
     }
 }
 

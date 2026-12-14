@@ -8,6 +8,7 @@ enum FlashFileBrowserPreferences {
 
     static let widthKey = "FlashFileBrowserWidth"
     static let showingHiddenFilesKey = "FlashFileBrowserShowingHiddenFiles"
+    static let showingDetailsKey = "FlashFileBrowserShowingDetails"
 
     static let defaultWidth = 300.0
     static let widthRange = 240.0...440.0
@@ -26,5 +27,9 @@ enum FlashFileBrowserPreferences {
     static var storedShowingHiddenFiles: Bool {
         (store.object(forKey: showingHiddenFilesKey) as? NSNumber)?.boolValue
             ?? false
+    }
+
+    static var storedShowingDetails: Bool {
+        store.bool(forKey: showingDetailsKey)
     }
 }

@@ -17,6 +17,37 @@ struct FlashFileBrowserCommandRoutingTests {
     }
 
     @Test
+    func projectNavigationAndSearchAreScopedToTheFileList() throws {
+        let up = try #require(keyEvent(characters: "\u{F700}", keyCode: 126))
+        let down = try #require(keyEvent(characters: "\u{F701}", keyCode: 125))
+        let search = try #require(keyEvent(characters: "f", keyCode: 3))
+        let hidden = try #require(keyEvent(characters: ".", keyCode: 47, modifiers: [.command, .shift]))
+        #expect(command(for: up) == .parentDirectory)
+        #expect(command(for: down) == .openSelection)
+        #expect(command(for: search) == .search)
+        #expect(command(for: hidden) == .toggleHidden)
+        for event in [up, down, search, hidden] {
+            #expect(command(for: event, listHasFocus: false) == nil)
+            #expect(command(for: event, sessionIsSelected: false) == nil)
+        }
+    }
+
+    @Test
+    func consumedEventsDoNotReachAnotherResponder() throws {
+        let paste = try #require(keyEvent(characters: "v", keyCode: 9))
+        var calls: [FlashFileBrowserCommand] = []
+        let handled = FlashFileBrowserCommandRouting.dispatch(
+            paste, command: command(for: paste)
+        ) { calls.append($0) }
+        #expect(handled == nil)
+        let ignored = FlashFileBrowserCommandRouting.dispatch(
+            paste, command: command(for: paste, listHasFocus: false)
+        ) { calls.append($0) }
+        #expect(ignored === paste)
+        #expect(calls == [.paste])
+    }
+
+    @Test
     func leavesDisabledAndModifiedShortcutsForOtherResponders() throws {
         let copy = try #require(keyEvent(characters: "c", keyCode: 8))
         let paste = try #require(keyEvent(characters: "v", keyCode: 9))

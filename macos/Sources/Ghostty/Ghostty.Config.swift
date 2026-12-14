@@ -37,8 +37,15 @@ extension Ghostty {
             self.config = config
         }
 
-        convenience init(at path: String? = nil, finalize: Bool = true) {
-            self.init(config: Self.loadConfig(at: path, finalize: finalize))
+        convenience init(
+            at path: String? = nil,
+            finalize: Bool = true,
+            settingsOverride: URL? = nil,
+            loadSettings: Bool = true
+        ) {
+            self.init(config: Self.loadConfig(
+                at: path, finalize: finalize, settingsOverride: settingsOverride, loadSettings: loadSettings
+            ))
         }
 
         convenience init(clone config: ghostty_config_t) {
@@ -57,11 +64,24 @@ extension Ghostty {
         /// - Parameters:
         ///   - path: An optional preferred config file path. Pass `nil` to load the default configuration files.
         ///   - finalize: Whether to finalize the configuration to populate default values.
-        static func loadConfig(at path: String?, finalize: Bool) -> ghostty_config_t? {
+        static func loadConfig(
+            at path: String?,
+            finalize: Bool,
+            settingsOverride: URL? = nil,
+            loadSettings: Bool = true
+        ) -> ghostty_config_t? {
             // Initialize the global configuration.
             guard let cfg = ghostty_config_new() else {
                 logger.critical("ghostty_config_new failed")
                 return nil
+            }
+
+            // A native fallback preserves user font-family lists and fonts
+            // from conditional themes instead of prepending Hack to them.
+            if FlashBundledFonts.terminalFontAvailable {
+                if !ghostty_config_set_default_font_family(cfg, "Hack") {
+                    logger.warning("Could not set the bundled terminal font fallback")
+                }
             }
 
             // Fork-only product defaults are an overlay, not shared Ghostty
@@ -85,6 +105,23 @@ extension Ghostty {
             }
 
             ghostty_config_load_recursive_files(cfg)
+
+            // GUI choices are explicit overrides of manual files, includes,
+            // and CLI values. Removing a choice restores the original input.
+            // Explicit config paths have independent sidecars (including tests).
+            if loadSettings && settingsEnabled(at: path) {
+                let settingsURL = settingsOverride ?? FlashSettingsStore.location(configPath: path)
+                do {
+                    // The C loader assumes an ordinary file. In particular, do
+                    // not let a directory, unreadable file, or FIFO stall launch.
+                    let settings = try FlashSettingsStore(fileURL: settingsURL, allowedKeys: []).read()
+                    if settings.originalData != nil {
+                        ghostty_config_load_file(cfg, settings.resolvedURL.path)
+                    }
+                } catch {
+                    logger.warning("Could not read GUI settings: \(error.localizedDescription, privacy: .public)")
+                }
+            }
 
             // TODO: we'd probably do some config loading here... for now we'd
             // have to do this synchronously. When we support config updating we can do
@@ -125,6 +162,29 @@ extension Ghostty {
 #endif
 
             return true
+        }
+
+        /// An invocation that explicitly disables default configuration must
+        /// also avoid GUI defaults. An explicit config path owns its sidecar.
+        static func settingsEnabled(
+            at path: String?,
+            arguments: [String] = CommandLine.arguments,
+            environment: [String: String] = ProcessInfo.processInfo.environment
+        ) -> Bool {
+            guard path == nil, shouldLoadCLIArguments(environment: environment) else { return true }
+            var enabled = true
+            for argument in arguments.dropFirst() {
+                if argument == "-e" { break }
+                switch argument {
+                case "--config-default-files=false", "--config-default-files=0",
+                    "--config-default-files=f", "--config-default-files=F": enabled = false
+                case "--config-default-files=true", "--config-default-files=1",
+                    "--config-default-files=t", "--config-default-files=T", "--config-default-files",
+                    "--config-default-files=": enabled = true
+                default: break
+                }
+            }
+            return enabled
         }
 
         // MARK: - Keybindings

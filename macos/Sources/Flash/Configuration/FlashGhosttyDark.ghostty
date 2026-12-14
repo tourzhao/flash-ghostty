@@ -1,0 +1,37 @@
+# FLASH default terminal appearance, matching Warp's default Dark palette.
+# Color reference: https://github.com/warpdotdev/warp/blob/master/app/src/themes/default_themes.rs
+# This is a theme, not an ordinary configuration overlay: manual colors and
+# GUI settings override it, and choosing another theme replaces it entirely.
+
+background = 050505
+foreground = ffffff
+cursor-color = 19aad8
+cursor-text = 050505
+selection-background = 324667
+selection-foreground = ffffff
+
+palette = 0=#616161
+palette = 1=#ff8272
+palette = 2=#b4fa72
+palette = 3=#fefdc2
+palette = 4=#a5d5fe
+palette = 5=#ff8ffd
+palette = 6=#d0d1fe
+palette = 7=#f1f1f1
+palette = 8=#8e8e8e
+palette = 9=#ffc4bd
+palette = 10=#d6fcb9
+palette = 11=#fefdd5
+palette = 12=#c1e3fe
+palette = 13=#ffb1fe
+palette = 14=#e5e6fe
+palette = 15=#feffff
+
+font-size = 13
+# Hack at 13 pt rounds to 15 pt in Ghostty. Scale that grid to 16 pt
+# at both 1x and 2x, keeping the glyphs at their original size.
+adjust-cell-height = 7%
+window-padding-x = 16
+window-padding-y = 16
+cursor-style = bar
+cursor-style-blink = true

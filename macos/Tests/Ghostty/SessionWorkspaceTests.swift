@@ -7,6 +7,23 @@ import Testing
 struct SessionWorkspaceTests {
     typealias SessionID = SessionWorkspace.SessionID
 
+    @Test func searchFollowsSelectionButStaysLocalToTheLiveWorkspace() {
+        let first = SessionID()
+        let second = SessionID()
+        let workspace = SessionWorkspace(sessionIDs: [first, second])
+        var snapshots: [SessionWorkspace.Snapshot] = []
+        let observation = workspace.$snapshot.dropFirst().sink { snapshots.append($0) }
+        defer { observation.cancel() }
+
+        workspace.sidebarSearch = "project"
+        #expect(snapshots.isEmpty)
+        #expect(workspace.selectSession(second))
+        workspace.setSidebarVisible(false)
+        workspace.setSidebarVisible(true)
+        #expect(workspace.sidebarSearch == "project")
+        #expect(SessionWorkspace(snapshot: workspace.snapshot).sidebarSearch.isEmpty)
+    }
+
     @Test func sessionRootMinimumWidthPreservesTerminalAndVisibleSidebars() {
         #expect(
             TerminalSessionRootView.minimumContentWidth(

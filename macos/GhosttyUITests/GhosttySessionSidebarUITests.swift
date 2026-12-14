@@ -85,6 +85,117 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
     }
 
     @MainActor
+    func testDoubleClickSelectedSessionRenamesInline() throws {
+        let app = try isolatedGhosttyApplication(testName: #function)
+        app.launch()
+        XCTAssertTrue(waitForSessionCount(1, in: app))
+        let selector = sessionSelectors(in: app).firstMatch
+        let rowIdentifier = String(selector.identifier.dropLast(".select".count))
+        selector.doubleClick()
+        let field = element(withIdentifier: "\(rowIdentifier).name-field", in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("Session Alpha")
+        field.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(app.buttons["Select Session Alpha"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testDirectorySearchSurvivesNativeTabSwitchesAndEscapeClearsIt() throws {
+        let app = try isolatedGhosttyApplication(testName: #function)
+        app.launch()
+        XCTAssertTrue(waitForWorkingDirectory("/private/tmp", in: app))
+        app.groups["Terminal pane"].typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(waitForSelectedSession(at: 1, count: 2, in: app))
+        XCTAssertTrue(waitForWorkingDirectory("/private/tmp", in: app))
+
+        let search = element(withIdentifier: "terminal-session-sidebar.search", in: app)
+        search.click()
+        search.typeText("/tmp")
+        XCTAssertTrue(waitForSessionCount(2, in: app))
+        search.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(waitForSelectedSession(at: 0, count: 2, in: app))
+        XCTAssertEqual(search.value as? String, "/tmp")
+        search.click()
+        search.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.buttons["terminal-session-sidebar.clear-search"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(waitForSessionCount(2, in: app))
+    }
+
+    @MainActor
+    func testSessionCardHeightCommitsUniformlyAndPersistsForNewSessions() throws {
+        let app = try isolatedGhosttyApplication(testName: #function)
+        app.launch()
+        XCTAssertTrue(waitForSessionCount(1, in: app))
+        app.groups["Terminal pane"].typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(waitForSessionCount(2, in: app))
+        XCTAssertTrue(waitForSessionCardHeight(48, count: 2, in: app))
+
+        app.buttons["terminal-session-sidebar.font-size"].click()
+        let slider = app.sliders["terminal-session-sidebar.row-height.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        slider.adjust(toNormalizedSliderPosition: 0.25)
+        let value = element(withIdentifier: "terminal-session-sidebar.row-height.value", in: app)
+        let displayedValue = try XCTUnwrap(value.value as? String)
+        let firstToken = try XCTUnwrap(displayedValue.split(separator: " ").first)
+        let requestedHeight = try XCTUnwrap(Double(firstToken))
+        XCTAssertGreaterThan(requestedHeight, 48)
+        XCTAssertTrue(
+            waitForSessionCardHeight(48, count: 2, in: app),
+            "Popover drafts must not resize the presenting sidebar before dismissal"
+        )
+
+        app.buttons["terminal-session-sidebar.font-size.done"].click()
+        XCTAssertTrue(waitForSessionCardHeight(CGFloat(requestedHeight), count: 2, in: app))
+        app.groups["Terminal pane"].typeKey("t", modifierFlags: .command)
+        XCTAssertTrue(waitForSessionCount(3, in: app))
+        XCTAssertTrue(waitForSessionCardHeight(CGFloat(requestedHeight), count: 3, in: app))
+        sessionSelectors(in: app).element(boundBy: 0).click()
+        XCTAssertTrue(waitForSelectedSession(at: 0, count: 3, in: app))
+        XCTAssertTrue(waitForSessionCardHeight(CGFloat(requestedHeight), count: 3, in: app))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(waitForSessionCount(1, in: app))
+        XCTAssertTrue(waitForSessionCardHeight(CGFloat(requestedHeight), count: 1, in: app))
+    }
+
+    @MainActor
+    func testMinimumSessionCardHeightKeepsLargeTextRenameUsable() throws {
+        let app = try isolatedGhosttyApplication(testName: #function)
+        app.launch()
+        XCTAssertTrue(waitForSessionCount(1, in: app))
+        app.buttons["terminal-session-sidebar.font-size"].click()
+        let slider = app.sliders["terminal-session-sidebar.row-height.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        slider.adjust(toNormalizedSliderPosition: 1)
+        app.buttons["terminal-session-sidebar.font-size.done"].click()
+        XCTAssertTrue(waitForSessionCardHeight(200, count: 1, in: app))
+
+        app.buttons["terminal-session-sidebar.font-size"].click()
+        app.buttons["terminal-session-sidebar.row-height.reset"].click()
+        let increase = app.buttons["terminal-session-sidebar.font-size.session.increase"]
+        for _ in 0..<12 {
+            increase.click()
+        }
+        XCTAssertFalse(increase.isEnabled, "The compact-card test must exercise the largest text size")
+        app.buttons["terminal-session-sidebar.font-size.done"].click()
+        XCTAssertTrue(waitForSessionCardHeight(48, count: 1, in: app))
+
+        let selector = sessionSelectors(in: app).firstMatch
+        let rowIdentifier = String(selector.identifier.dropLast(".select".count))
+        app.buttons["\(rowIdentifier).rename"].click()
+        let nameField = element(withIdentifier: "\(rowIdentifier).name-field", in: app)
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+        XCTAssertTrue(nameField.isHittable)
+        nameField.typeText("Compact session")
+        let save = app.buttons["\(rowIdentifier).save-name"]
+        XCTAssertTrue(save.isHittable)
+        save.click()
+        XCTAssertTrue(app.buttons["Select Compact session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForSessionCardHeight(48, count: 1, in: app))
+    }
+
+    @MainActor
     func testSidebarTogglePersistsAcrossNativeTabSelection() async throws {
         let app = try isolatedGhosttyApplication(testName: #function)
         app.launch()
@@ -330,6 +441,27 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
         }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: app)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    @MainActor
+    private func waitForSessionCardHeight(
+        _ expectedHeight: CGFloat,
+        count expectedCount: Int,
+        in app: XCUIApplication
+    ) -> Bool {
+        let predicate = NSPredicate { _, _ in
+            let selectors = self.sessionSelectors(in: app)
+            guard selectors.count == expectedCount else { return false }
+            return selectors.allElementsBoundByIndex.allSatisfy { selector in
+                // The selection button covers its text; the containing group
+                // includes the card's padding and user-adjustable height.
+                let identifier = String(selector.identifier.dropLast(".select".count))
+                let card = app.groups[identifier]
+                return card.exists && abs(card.frame.height - expectedHeight) <= 1
+            }
+        }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: app)
+        return XCTWaiter.wait(for: [expectation], timeout: 10) == .completed
     }
 
     @MainActor

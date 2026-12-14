@@ -7,13 +7,18 @@ enum TerminalSessionSidebarPreferences {
     static let store = UserDefaults.ghostty
 
     static let sessionFontSizeKey = "SessionSidebarSessionFontSize"
+    static let sessionRowHeightKey = "SessionSidebarSessionRowHeight"
     static let sidebarWidthKey = "SessionSidebarWidth"
 
-    static let defaultSessionFontSize = 13.0
-    static let defaultSidebarWidth = 260.0
+    static let defaultSessionFontSize = 12.0
+    static let defaultSessionRowHeight = 48.0
+    static let expandedSessionRowHeight = 72.0
+    static let defaultSidebarWidth = 248.0
     static let sessionFontSizeRange = 9.0...18.0
-    static let sidebarWidthRange = 220.0...360.0
+    static let sessionRowHeightRange = defaultSessionRowHeight...200.0
+    static let sidebarWidthRange = 200.0...360.0
     static let fontSizeStep = 0.5
+    static let rowHeightStep = 4.0
 
     static func sessionFontSize(_ value: Double) -> Double {
         sanitized(value, defaultValue: defaultSessionFontSize, range: sessionFontSizeRange)
@@ -21,6 +26,10 @@ enum TerminalSessionSidebarPreferences {
 
     static func sidebarWidth(_ value: Double) -> Double {
         sanitized(value, defaultValue: defaultSidebarWidth, range: sidebarWidthRange)
+    }
+
+    static func sessionRowHeight(_ value: Double) -> Double {
+        sanitized(value, defaultValue: defaultSessionRowHeight, range: sessionRowHeightRange)
     }
 
     static var storedSessionFontSize: Double {
@@ -49,9 +58,7 @@ enum TerminalSessionSidebarPreferences {
     }
 }
 
-/// The name shown in a session-sidebar row. Terminal-generated window titles
-/// often contain the working directory, so only an explicit user override is
-/// treated as a session name.
+/// The user-defined name is independent of automatic sidebar labels.
 enum TerminalSessionName {
     static let unnamed = "Blank"
     static let sidebarWindowTitle = "FLASH-Ghostty"
@@ -60,10 +67,50 @@ enum TerminalSessionName {
         isSidebar ? sidebarWindowTitle : regularTitle
     }
 
-    static func displayName(for titleOverride: String?) -> String {
+    static func displayName(for titleOverride: String?, fallback: @autoclosure () -> String = unnamed) -> String {
         guard let title = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !title.isEmpty else { return unnamed }
+              !title.isEmpty else { return fallback() }
         return title
+    }
+}
+
+/// Derive labels from the same bounded metadata used for search. Never read
+/// terminal contents or a project directory while rendering the sidebar.
+struct TerminalSessionSidebarLabel {
+    let name: String?
+    let tool: TerminalSessionTool
+    let instruction: String?
+    let directory: URL?
+
+    var toolName: String {
+        switch tool {
+        case .terminal: return "Terminal"
+        case .claudeCode: return "Claude Code"
+        case .codex: return "Codex"
+        }
+    }
+
+    var title: String {
+        TerminalSessionName.displayName(for: name, fallback: automaticTitle)
+    }
+
+    private var automaticTitle: String {
+        if tool != .terminal { return toolName }
+        guard let folder = directory?.lastPathComponent, !folder.isEmpty else {
+            return TerminalSessionName.unnamed
+        }
+        return folder
+    }
+
+    var path: String? {
+        SessionWorkingDirectory.displayPath(for: directory)
+    }
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || title.localizedCaseInsensitiveContains(query) ||
+            toolName.localizedCaseInsensitiveContains(query) ||
+            instruction?.localizedCaseInsensitiveContains(query) == true ||
+            path?.localizedCaseInsensitiveContains(query) == true
     }
 }
 

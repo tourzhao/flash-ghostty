@@ -130,6 +130,8 @@ class AppDelegate: NSObject,
     /// The ghostty global state. Only one per process.
     let ghostty: Ghostty.App
 
+    @MainActor private var settingsController: FlashSettingsController?
+
     /// The global undo manager for app-level state such as window restoration.
     lazy var undoManager = ExpiringUndoManager()
 
@@ -574,6 +576,8 @@ class AppDelegate: NSObject,
         case .continueNormalFlow:
             break
         }
+
+        if settingsController?.confirmBeforeQuitting() == false { return .terminateCancel }
 
         let windows = NSApplication.shared.windows
         if windows.isEmpty { return .terminateNow }
@@ -1263,6 +1267,11 @@ class AppDelegate: NSObject,
 
     @IBAction func openConfig(_ sender: Any?) {
         ghostty.openConfig()
+    }
+
+    @MainActor func showSettings() {
+        if settingsController == nil { settingsController = FlashSettingsController(app: ghostty) }
+        settingsController?.show()
     }
 
     @IBAction func reloadConfig(_ sender: Any?) {

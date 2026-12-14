@@ -1,6 +1,28 @@
 import Foundation
 
 extension FlashFileBrowserModel {
+    enum NewItemKind {
+        case file
+        case folder
+    }
+
+    /// A shell can change the working directory while the name sheet is open.
+    /// Never create the entry in a different directory or a rebound root.
+    func create(_ kind: NewItemKind, named name: String, at revision: UInt) async {
+        guard revision == locationRevision else {
+            present(FlashFileBrowserModelError.locationChanged)
+            return
+        }
+        switch kind {
+        case .file:
+            await performOperation(reloadAfterError: true) { fileSystem, directory, root in
+                _ = try await fileSystem.createFile(named: name, in: directory, allowedRoot: root)
+            }
+        case .folder:
+            await createFolder(named: name)
+        }
+    }
+
     func createFolder(named name: String) async {
         // A post-commit provenance check can fail after the final pathname is
         // already present. Always reload on create errors so the sidebar

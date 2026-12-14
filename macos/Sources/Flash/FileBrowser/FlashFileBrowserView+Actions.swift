@@ -2,6 +2,41 @@ import AppKit
 import Foundation
 
 extension FlashFileBrowserSidebar {
+    func performFileCommand(
+        _ command: FlashFileBrowserCommand,
+        selection: [FlashFileBrowserItem]
+    ) {
+        switch command {
+        case .copy:
+            copyFiles(selection)
+        case .paste:
+            pasteFiles()
+        case .moveToTrash:
+            presentTrashConfirmation(for: selection)
+        case .search:
+            focusedControl = .search
+        case .toggleHidden:
+            showingHiddenFiles.toggle()
+        case .parentDirectory:
+            guard !model.isLoading, let parent = model.ancestors.first else { return }
+            Task { await model.navigate(to: parent) }
+        case .openSelection:
+            guard !model.isLoading, selection.count == 1, let item = selection.first else { return }
+            activate(item)
+        }
+    }
+
+    func newItem(_ kind: FlashFileBrowserModel.NewItemKind) {
+        guard model.currentDirectory != nil, !model.isPerformingOperation else { return }
+        let revision = model.locationRevision
+        // Wait for any context menu to dismiss before presenting the alert.
+        DispatchQueue.main.async {
+            guard revision == model.locationRevision, !model.isPerformingOperation else { return }
+            draftName = ""
+            dialog = .create(kind, revision: revision)
+        }
+    }
+
     func activate(_ item: FlashFileBrowserItem) {
         if item.isNavigableFolder {
             Task { await model.navigate(to: item) }
@@ -99,13 +134,18 @@ extension FlashFileBrowserSidebar {
         }
     }
 
-    func copyPaths(_ urls: [URL]) {
+    func copyPaths(_ urls: [URL], relativeTo root: URL? = nil) {
+        let paths = urls.compactMap { url in
+            if let root { return FlashFileBrowserPathPolicy.relativePath(url, in: root) }
+            return url.standardizedFileURL.path
+        }
+        guard paths.count == urls.count else {
+            NSSound.beep()
+            return
+        }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(
-            urls.map { $0.standardizedFileURL.path }.joined(separator: "\n"),
-            forType: .string
-        )
+        pasteboard.setString(paths.joined(separator: "\n"), forType: .string)
     }
 }
 

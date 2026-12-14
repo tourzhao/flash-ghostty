@@ -3474,6 +3474,18 @@ else
 /// find false more visually appealing.
 @"macos-window-shadow": bool = true,
 
+/// Draw a thin divider before each primary shell prompt on macOS.
+/// Requires OSC 133 prompt markers from shell integration. Dividers
+/// are hidden on the alternate screen and never occupy terminal cells.
+@"macos-command-dividers": bool = false,
+
+/// Show a directory and exit status above the command when a new zsh
+/// session uses the stock macOS prompt. Custom prompts are left alone.
+@"macos-context-prompt": bool = false,
+
+/// Start the two-line zsh prompt at the bottom of a new terminal.
+@"macos-prompt-at-bottom": bool = false,
+
 /// If true, the macOS icon in the dock and app switcher will be hidden. This is
 /// mainly intended for those primarily using the quick-terminal mode.
 ///
@@ -3962,6 +3974,11 @@ _diagnostics: cli.DiagnosticList = .{},
 /// determine if a conditional configuration matches or not.
 _conditional_state: conditional.State = .{},
 
+/// An embedding host may provide a fallback font without adding it ahead of
+/// the user's repeatable font-family list. This is metadata, not a config key.
+/// It is applied only after themes and explicit configuration have loaded.
+_default_font_family: ?[:0]const u8 = null,
+
 /// The conditional keys that are used at any point during the configuration
 /// loading. This is used to speed up the conditional evaluation process.
 _conditional_set: std.EnumSet(conditional.Key) = .{},
@@ -3977,6 +3994,16 @@ _replay_steps: std.ArrayList(Replay.Step) = .empty,
 pub fn deinit(self: *Config) void {
     if (self._arena) |arena| arena.deinit();
     self.* = undefined;
+}
+
+/// Set an embedding host's fallback font before finalizing the configuration.
+/// A null or empty value restores the core's normal font selection. The value
+/// is copied and remains available through cloning and conditional replay.
+pub fn setDefaultFontFamily(self: *Config, family: ?[]const u8) Allocator.Error!void {
+    self._default_font_family = if (family) |value|
+        if (value.len > 0) try self._arena.?.allocator().dupeZ(u8, value) else null
+    else
+        null;
 }
 
 /// Load the configuration according to the default rules:
@@ -4055,6 +4082,21 @@ pub fn loadFile(self: *Config, alloc: Allocator, path: []const u8) !void {
         else => return err,
     };
     defer file.close(global.io());
+
+    // Files loaded after the CLI still override earlier configuration, but
+    // their replay steps must precede "-e" or theme/conditional replay would
+    // append configuration arguments to the initial command. Keep the suffix
+    // in place while loading, then rotate without allocating so partial errors
+    // cannot lose the original command either.
+    const replay_len = self._replay_steps.items.len;
+    const command_index: ?usize = for (self._replay_steps.items, 0..) |step, i| {
+        if (step == .@"-e") break i;
+    } else null;
+    defer if (command_index) |i| {
+        if (self._replay_steps.items.len > replay_len) {
+            std.mem.rotate(Replay.Step, self._replay_steps.items[i..], replay_len - i);
+        }
+    };
 
     try self.loadFsFile(alloc, &file, path);
 }
@@ -4714,6 +4756,14 @@ pub fn finalize(self: *Config) !void {
     // specific variable use sites for more details.
     const probable_cli = probableCliEnvironment();
 
+    // A host default must never precede an explicit family in the repeatable
+    // list, including a family supplied by the selected light/dark theme.
+    if (self.@"font-family".count() == 0) {
+        if (self._default_font_family) |family| {
+            try self.@"font-family".parseCLI(alloc, family);
+        }
+    }
+
     // If we have a font-family set and don't set the others, default
     // the others to the font family. This way, if someone does
     // --font-family=foo, then we try to get the stylized versions of
@@ -5133,7 +5183,9 @@ pub fn cloneEmpty(
     alloc_gpa: Allocator,
 ) Allocator.Error!Config {
     var result = try default(alloc_gpa);
+    errdefer result.deinit();
     result._conditional_state = self._conditional_state;
+    try result.setDefaultFontFamily(self._default_font_family);
     return result;
 }
 
@@ -10617,6 +10669,173 @@ test "parse e: command and args" {
     try testing.expectEqualStrings(cmd.direct[0], "echo");
     try testing.expectEqualStrings(cmd.direct[1], "foo");
     try testing.expectEqualStrings(cmd.direct[2], "bar baz");
+}
+
+test "loadFile after CLI preserves command and precedence through replay" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var arena = ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const alloc_arena = arena.allocator();
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try td.dir.realPath(testing.io, &path_buf)];
+
+    const files = [_]struct { name: []const u8, contents: []const u8 }{
+        .{ .name = "light", .contents = @embedFile("testdata/theme_light") },
+        .{ .name = "dark", .contents = @embedFile("testdata/theme_dark") },
+        .{ .name = "included.ghostty", .contents = "font-size=14\nconfig-file=nested.ghostty\n" },
+        .{ .name = "nested.ghostty", .contents = "font-size=16\n" },
+        .{ .name = "gui.ghostty", .contents = try std.fmt.allocPrint(
+            alloc_arena,
+            "theme=light:{s}/light,dark:{s}/dark\nfont-size=18\ncursor-style=bar\n",
+            .{ root, root },
+        ) },
+        .{ .name = "later.ghostty", .contents = "font-size=22\n" },
+    };
+    var write_buf: [4096]u8 = undefined;
+    for (files) |entry| {
+        var file = try td.dir.createFile(testing.io, entry.name, .{});
+        defer file.close(testing.io);
+        var writer = file.writer(testing.io, &write_buf);
+        try writer.interface.writeAll(entry.contents);
+        try writer.end();
+    }
+
+    const args = [_][]const u8{
+        "--font-size=12",
+        try std.fmt.allocPrint(alloc_arena, "--config-file={s}/included.ghostty", .{root}),
+        "-e",
+        "/bin/echo",
+        "hello world",
+        "--font-size=99",
+    };
+    const gui_path = try std.fmt.allocPrint(alloc_arena, "{s}/gui.ghostty", .{root});
+    const later_path = try std.fmt.allocPrint(alloc_arena, "{s}/later.ghostty", .{root});
+    const missing_path = try std.fmt.allocPrint(alloc_arena, "{s}/missing.ghostty", .{root});
+    for ([_]bool{ false, true }) |with_command| {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = if (with_command) &args else args[0..2] };
+        try cfg.loadIter(alloc, &it);
+        try cfg.loadRecursiveFiles(alloc);
+        try testing.expectEqual(@as(f32, 16), cfg.@"font-size");
+
+        const replay_len = cfg._replay_steps.items.len;
+        try testing.expectError(error.FileNotFound, cfg.loadFile(alloc, missing_path));
+        try testing.expectEqual(replay_len, cfg._replay_steps.items.len);
+        try cfg.loadFile(alloc, gui_path);
+        try testing.expectEqual(@as(f32, 18), cfg.@"font-size");
+        try cfg.loadFile(alloc, later_path);
+        try cfg.finalize();
+
+        // A subsequent appearance change replays the same inputs again.
+        var dark = (try cfg.changeConditionalState(.{ .theme = .dark })).?;
+        defer dark.deinit();
+        try testing.expectEqual(Color{ .r = 0xFF, .g = 0xFF, .b = 0xFF }, cfg.background);
+        try testing.expectEqual(Color{ .r = 0xEE, .g = 0xEE, .b = 0xEE }, dark.background);
+        for ([_]*const Config{ &cfg, &dark }) |config| {
+            try testing.expect(config._diagnostics.empty());
+            try testing.expectEqual(@as(f32, 22), config.@"font-size");
+            try testing.expectEqual(.bar, config.@"cursor-style");
+            if (with_command) {
+                const command = config.@"initial-command".?;
+                try testing.expect(command == .direct);
+                try testing.expectEqual(@as(usize, 3), command.direct.len);
+                for (args[3..], command.direct) |expected, actual| {
+                    try testing.expectEqualStrings(expected, actual);
+                }
+            } else {
+                try testing.expect(config.@"initial-command" == null);
+            }
+        }
+    }
+}
+
+test "host font fallback leaves core defaults and explicit font lists intact" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var original = try Config.default(alloc);
+    defer original.deinit();
+    try original.finalize();
+    try testing.expectEqual(@as(usize, 0), original.@"font-family".count());
+
+    var fallback = try Config.default(alloc);
+    defer fallback.deinit();
+    try fallback.setDefaultFontFamily("Hack");
+    try fallback.finalize();
+    inline for (.{ "font-family", "font-family-bold", "font-family-italic", "font-family-bold-italic" }) |field| {
+        try testing.expectEqual(@as(usize, 1), @field(fallback, field).count());
+        try testing.expectEqualStrings("Hack", @field(fallback, field).list.items[0]);
+    }
+
+    var explicit = try Config.default(alloc);
+    defer explicit.deinit();
+    try explicit.setDefaultFontFamily("Hack");
+    var iter: TestIterator = .{ .data = &.{
+        "--font-family=User Font",
+        "--font-family=Symbols Font",
+        "--font-family-bold=User Bold",
+    } };
+    try explicit.loadIter(alloc, &iter);
+    try explicit.finalize();
+    try testing.expectEqual(@as(usize, 2), explicit.@"font-family".count());
+    try testing.expectEqualStrings("User Font", explicit.@"font-family".list.items[0]);
+    try testing.expectEqualStrings("Symbols Font", explicit.@"font-family".list.items[1]);
+    try testing.expectEqualStrings("User Bold", explicit.@"font-family-bold".list.items[0]);
+}
+
+test "host font fallback survives theme replay and cloning" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var arena = ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const alloc_arena = arena.allocator();
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = path_buf[0..try td.dir.realPath(testing.io, &path_buf)];
+    const files = [_]struct { name: []const u8, contents: []const u8 }{
+        .{ .name = "light", .contents = "font-family=Theme Font\n" },
+        .{ .name = "dark", .contents = "background=#050505\n" },
+    };
+    var write_buf: [4096]u8 = undefined;
+    for (files) |entry| {
+        var file = try td.dir.createFile(testing.io, entry.name, .{});
+        defer file.close(testing.io);
+        var writer = file.writer(testing.io, &write_buf);
+        try writer.interface.writeAll(entry.contents);
+        try writer.end();
+    }
+
+    // Discard the original before using its clone, proving that the host
+    // default and replay inputs are owned by the cloned config.
+    var cloned = cloned: {
+        var config = try Config.default(alloc);
+        defer config.deinit();
+        try config.setDefaultFontFamily("Hack");
+        var iter: TestIterator = .{ .data = &.{
+            try std.fmt.allocPrint(alloc_arena, "--theme=light:{s}/light,dark:{s}/dark", .{ root, root }),
+        } };
+        try config.loadIter(alloc, &iter);
+        try config.finalize();
+        try testing.expectEqualStrings("Theme Font", config.@"font-family".list.items[0]);
+        var dark = (try config.changeConditionalState(.{ .theme = .dark })).?;
+        defer dark.deinit();
+        try testing.expectEqual(@as(usize, 1), dark.@"font-family".count());
+        try testing.expectEqualStrings("Hack", dark.@"font-family".list.items[0]);
+        break :cloned try dark.clone(alloc);
+    };
+    defer cloned.deinit();
+    var light = (try cloned.changeConditionalState(.{ .theme = .light })).?;
+    defer light.deinit();
+    try testing.expectEqual(@as(usize, 1), light.@"font-family".count());
+    try testing.expectEqualStrings("Theme Font", light.@"font-family".list.items[0]);
+    var dark = (try light.changeConditionalState(.{ .theme = .dark })).?;
+    defer dark.deinit();
+    try testing.expectEqualStrings("Hack", dark.@"font-family".list.items[0]);
 }
 
 test "clone default" {

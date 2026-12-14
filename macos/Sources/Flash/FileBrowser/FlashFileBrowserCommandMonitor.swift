@@ -11,9 +11,7 @@ struct FlashFileBrowserCommandMonitor: NSViewRepresentable {
     let canCopy: Bool
     let canPaste: Bool
     let canMoveToTrash: Bool
-    let copy: () -> Void
-    let paste: () -> Void
-    let moveToTrash: () -> Void
+    let perform: (FlashFileBrowserCommand) -> Void
     let requestListFocus: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -41,9 +39,7 @@ struct FlashFileBrowserCommandMonitor: NSViewRepresentable {
         coordinator.canCopy = canCopy
         coordinator.canPaste = canPaste
         coordinator.canMoveToTrash = canMoveToTrash
-        coordinator.copy = copy
-        coordinator.paste = paste
-        coordinator.moveToTrash = moveToTrash
+        coordinator.perform = perform
         coordinator.requestListFocus = requestListFocus
         coordinator.setSessionIsSelected(sessionIsSelected)
     }
@@ -88,9 +84,7 @@ struct FlashFileBrowserCommandMonitor: NSViewRepresentable {
         fileprivate var canCopy = false
         fileprivate var canPaste = false
         fileprivate var canMoveToTrash = false
-        fileprivate var copy: () -> Void = {}
-        fileprivate var paste: () -> Void = {}
-        fileprivate var moveToTrash: () -> Void = {}
+        fileprivate var perform: (FlashFileBrowserCommand) -> Void = { _ in }
         fileprivate var requestListFocus: () -> Void = {}
 
         private weak var markerView: MarkerView?
@@ -144,7 +138,9 @@ struct FlashFileBrowserCommandMonitor: NSViewRepresentable {
                 eventMonitor = NSEvent.addLocalMonitorForEvents(
                     matching: [.keyDown, .leftMouseDown]
                 ) { [weak self] event in
-                    self?.handle(event) ?? event
+                    // A handled event must stay nil all the way back to AppKit.
+                    guard let self else { return event }
+                    return self.handle(event)
                 }
             } else if !shouldMonitor {
                 removeEventMonitor()
@@ -170,27 +166,14 @@ struct FlashFileBrowserCommandMonitor: NSViewRepresentable {
                 return event
             }
 
-            guard let command = FlashFileBrowserCommandRouting.command(
-                    for: event,
-                    sessionIsSelected: sessionIsSelected,
-                    windowIsKey: window.isKeyWindow,
-                    listHasFocus: listHasFocus,
-                    canCopy: canCopy,
-                    canPaste: canPaste,
-                    canMoveToTrash: canMoveToTrash
-                  ) else {
-                return event
-            }
-
-            switch command {
-            case .copy:
-                copy()
-            case .paste:
-                paste()
-            case .moveToTrash:
-                moveToTrash()
-            }
-            return nil
+            let command = FlashFileBrowserCommandRouting.command(
+                for: event,
+                listHasFocus: listHasFocus,
+                canCopy: canCopy,
+                canPaste: canPaste,
+                canMoveToTrash: canMoveToTrash
+            )
+            return FlashFileBrowserCommandRouting.dispatch(event, command: command, perform: perform)
         }
 
         private func requestFocusIfClickIsInsideList(_ event: NSEvent) {
@@ -214,11 +197,25 @@ enum FlashFileBrowserCommand: Equatable {
     case copy
     case paste
     case moveToTrash
+    case parentDirectory
+    case openSelection
+    case search
+    case toggleHidden
 }
 
 /// Pure shortcut classification kept separate from the event monitor so the
 /// focus boundary and Finder-style key equivalents can be regression tested.
 enum FlashFileBrowserCommandRouting {
+    static func dispatch(
+        _ event: NSEvent,
+        command: FlashFileBrowserCommand?,
+        perform: (FlashFileBrowserCommand) -> Void
+    ) -> NSEvent? {
+        guard let command else { return event }
+        perform(command)
+        return nil
+    }
+
     static func shouldMonitorEvents(
         sessionIsSelected: Bool,
         windowIsKey: Bool
@@ -246,9 +243,20 @@ enum FlashFileBrowserCommandRouting {
             .option,
             .shift,
         ])
+        if relevantModifiers == [.command, .shift], event.keyCode == 47 {
+            return .toggleHidden
+        }
         guard relevantModifiers == .command else { return nil }
 
+        switch event.keyCode {
+        case 126: return .parentDirectory
+        case 125: return .openSelection
+        default: break
+        }
+
         switch event.charactersIgnoringModifiers?.lowercased() {
+        case "f":
+            return .search
         case "c" where canCopy:
             return .copy
         case "v" where canPaste:

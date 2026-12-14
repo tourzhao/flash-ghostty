@@ -37,7 +37,7 @@ struct TerminalCommandPaletteView: View {
         ZStack {
             if isPresented {
                 GeometryReader { geometry in
-                    VStack {
+                    VStack(spacing: 0) {
                         Spacer().frame(height: geometry.size.height * 0.05)
 
                         ResponderChainInjector(responder: surfaceView)
@@ -45,7 +45,6 @@ struct TerminalCommandPaletteView: View {
 
                         CommandPaletteView(
                             isPresented: $isPresented,
-                            backgroundColor: ghosttyConfig.backgroundColor,
                             options: commandOptions
                         )
                         .zIndex(1) // Ensure it's on top
@@ -64,7 +63,10 @@ struct TerminalCommandPaletteView: View {
                 // Has to be on queue because onChange happens on a user-interactive
                 // thread and Xcode is mad about this call on that.
                 DispatchQueue.main.async {
-                    surfaceView.window?.makeFirstResponder(surfaceView)
+                    guard let window = surfaceView.window,
+                          window.isKeyWindow, window.attachedSheet == nil,
+                          !isPresented else { return }
+                    window.makeFirstResponder(surfaceView)
                 }
             }
         }
@@ -79,7 +81,76 @@ struct TerminalCommandPaletteView: View {
         // Sort the rest. We replace ":" with a character that sorts before space
         // so that "Foo:" sorts before "Foo Bar:". Use sortKey as a tie-breaker
         // for stable ordering when titles are equal.
-        options.append(contentsOf: sortedTerminalPaletteOptions(jumpOptions + terminalOptions))
+        options.append(contentsOf: sortedTerminalPaletteOptions(jumpOptions + terminalOptions + workspaceOptions))
+        return options
+    }
+
+    /// Actions for the current workspace, including controls outside the terminal keymap.
+    private var workspaceOptions: [CommandOption] {
+        var options = [
+            CommandOption(
+                title: "Open Settings",
+                description: "Edit appearance, terminal and workspace preferences.",
+                symbols: ghosttyConfig.keyboardShortcut(for: "open_config")?.keyList,
+                leadingIcon: "gearshape"
+            ) {
+                (NSApp.delegate as? AppDelegate)?.showSettings()
+            },
+            CommandOption(
+                title: "Copy Last Command",
+                description: "Copy the most recent shell command.",
+                leadingIcon: "terminal"
+            ) {
+                surfaceView.copyLastBlock(output: false)
+            },
+            CommandOption(
+                title: "Copy Last Output",
+                description: "Copy the most recent command’s output.",
+                leadingIcon: "doc.on.doc"
+            ) {
+                surfaceView.copyLastBlock(output: true)
+            },
+        ]
+
+        if let controller = surfaceView.window?.windowController as? TerminalController,
+           controller.usesSessionSidebarTitlebar {
+            options.append(CommandOption(
+                title: controller.sessionSidebarIsVisible ? "Hide Session Sidebar" : "Show Session Sidebar",
+                description: "Toggle the session list on the left.",
+                symbols: ["⌃", "⌘", "S"],
+                leadingIcon: "sidebar.left"
+            ) { [weak controller] in
+                controller?.toggleSessionSidebar(nil)
+            })
+            options.append(CommandOption(
+                title: controller.fileBrowserIsVisible ? "Hide File Browser" : "Show File Browser",
+                description: "Toggle the file sidebar for the working directory.",
+                leadingIcon: "sidebar.right"
+            ) { [weak controller] in
+                controller?.toggleFileBrowser()
+            })
+        }
+
+        let navigation = FlashSurfaceNavigationRegistry.shared.model(for: surfaceView)
+        if navigation.canAddPin && navigation.presentation.isPinningAvailable {
+            options.append(CommandOption(
+                title: "Pin Current Position",
+                description: "Mark the current position in terminal history.",
+                leadingIcon: "pin"
+            ) {
+                navigation.addPin()
+            })
+        }
+        for pin in navigation.pins where pin.isAvailable {
+            options.append(CommandOption(
+                title: "Go to Pin \(pin.number)",
+                description: "Jump to this saved position in terminal history.",
+                leadingIcon: "pin.fill"
+            ) {
+                guard navigation.pins.contains(where: { $0.bookmarkID == pin.bookmarkID }) else { return }
+                navigation.scrollToPin(number: pin.number)
+            })
+        }
         return options
     }
 
@@ -134,11 +205,28 @@ struct TerminalCommandPaletteView: View {
                 return CommandOption(
                     title: c.title,
                     description: c.description,
-                    symbols: symbols
+                    symbols: symbols,
+                    leadingIcon: Self.icon(for: c.actionKey)
                 ) {
                     onAction(c.action)
                 }
             }
+    }
+
+    private static func icon(for action: String) -> String? {
+        switch action {
+        case "new_window": return "macwindow.badge.plus"
+        case "new_tab": return "plus.square"
+        case "new_split", "goto_split", "equalize_splits": return "rectangle.split.2x1"
+        case "toggle_split_zoom": return "arrow.up.left.and.arrow.down.right"
+        case "open_config", "reload_config": return "gearshape"
+        case "scroll_to_bottom": return "arrow.down.to.line"
+        case "scroll_to_top": return "arrow.up.to.line"
+        case "copy_to_clipboard": return "doc.on.doc"
+        case "paste_from_clipboard": return "doc.on.clipboard"
+        case "start_search": return "magnifyingglass"
+        default: return nil
+        }
     }
 
     /// Commands for jumping to other terminal surfaces.
@@ -149,30 +237,37 @@ struct TerminalCommandPaletteView: View {
             let color = (window as? TerminalWindow)?.tabColor
             let displayColor = color != TerminalTabColor.none ? color : nil
 
-            return controller.surfaceTree.map { surface in
+            let label = controller.sidebarLabel
+            let usesSidebar = controller.usesSessionSidebarTitlebar
+            return controller.surfaceTree.enumerated().map { index, surface in
                 let terminalTitle = surface.title.isEmpty ? window.title : surface.title
                 let displayTitle: String
-                if let override = controller.titleOverride, !override.isEmpty {
+                if usesSidebar {
+                    displayTitle = label.title
+                } else if let override = controller.titleOverride, !override.isEmpty {
                     displayTitle = override
                 } else if !terminalTitle.isEmpty {
                     displayTitle = terminalTitle
                 } else {
                     displayTitle = "Untitled"
                 }
-                let pwd = surface.pwd?.abbreviatedPath
-                let subtitle: String? = if let pwd, !displayTitle.contains(pwd) {
-                    pwd
-                } else {
-                    nil
-                }
+                let pwd = surface.pwd?.abbreviatedPath ?? (usesSidebar ? label.path?.abbreviatedPath : nil)
+                let pane = controller.surfaceTree.isSplit ? "Pane \(index + 1)" : nil
+                let subtitle = [pane, pwd].compactMap { $0 }.joined(separator: " · ")
+                let details = [terminalTitle, usesSidebar ? label.toolName : nil, surface.pwd]
+                    .compactMap { $0 }.joined(separator: " · ")
 
                 return CommandOption(
                     title: "Focus: \(displayTitle)",
-                    subtitle: subtitle,
-                    leadingIcon: "rectangle.on.rectangle",
+                    kind: .session,
+                    subtitle: subtitle.isEmpty ? nil : subtitle,
+                    description: details,
+                    leadingIcon: "terminal",
                     leadingColor: displayColor?.displayColor.map { Color($0) },
+                    badge: surface === surfaceView ? "Current" : nil,
                     sortKey: ObjectIdentifier(surface)
-                ) {
+                ) { [weak surface] in
+                    guard let surface else { return }
                     NotificationCenter.default.post(
                         name: Ghostty.Notification.ghosttyPresentTerminal,
                         object: surface

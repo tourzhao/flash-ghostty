@@ -17,7 +17,7 @@ const cellpkg = @import("cell.zig");
 const noMinContrast = cellpkg.noMinContrast;
 const constraintWidth = cellpkg.constraintWidth;
 const isCovering = cellpkg.isCovering;
-const rowNeverExtendBg = @import("row.zig").neverExtendBg;
+const rowpkg = @import("row.zig");
 const Overlay = @import("Overlay.zig");
 const imagepkg = @import("image.zig");
 const ImageState = imagepkg.State;
@@ -570,6 +570,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             faint_opacity: u8,
             min_contrast: f32,
             padding_color: configpkg.WindowPaddingColor,
+            command_dividers: bool,
             custom_shaders: configpkg.RepeatablePath,
             bg_image: ?configpkg.Path,
             bg_image_opacity: f32,
@@ -637,6 +638,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                     .min_contrast = @floatCast(config.@"minimum-contrast"),
                     .padding_color = config.@"window-padding-color",
+                    .command_dividers = config.@"macos-command-dividers",
 
                     .selection_background = config.@"selection-background",
                     .selection_foreground = config.@"selection-foreground",
@@ -2824,7 +2826,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Apply heuristics for padding extension.
                 .extend => if (y == 0) {
-                    self.uniforms.padding_extend.up = !rowNeverExtendBg(
+                    self.uniforms.padding_extend.up = !rowpkg.neverExtendBg(
                         row,
                         cells_raw,
                         cells_style,
@@ -2832,7 +2834,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         state.colors.background,
                     );
                 } else if (y == self.cells.size.rows - 1) {
-                    self.uniforms.padding_extend.down = !rowNeverExtendBg(
+                    self.uniforms.padding_extend.down = !rowpkg.neverExtendBg(
                         row,
                         cells_raw,
                         cells_style,
@@ -2840,6 +2842,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         state.colors.background,
                     );
                 },
+            }
+
+            // Draw before the prompt text, using the row's dirty tracking.
+            // The first visible row has no preceding block to separate.
+            if (builtin.os.tag == .macos and self.config.command_dividers and y != 0 and
+                rowpkg.commandDivider(state.screen, row, cells_raw[0..cells_len]))
+            {
+                self.addCommandDivider(y, state.colors.foreground) catch |err| {
+                    log.warn("error drawing command divider y={} err={}", .{ y, err });
+                };
             }
 
             // Iterator of runs for shaping.
@@ -3283,7 +3295,41 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             });
         }
 
-        /// Add a overline decoration to the specified cell
+        /// Tile a one-point slice of a solid sprite across the terminal grid.
+        /// Fetch the mask once per dirty prompt, independent of font overlines.
+        fn addCommandDivider(
+            self: *Self,
+            y: terminal.size.CellCountInt,
+            fg: terminal.color.RGB,
+        ) !void {
+            const mask = try self.font_grid.renderGlyph(
+                self.alloc,
+                font.sprite_index,
+                @intFromEnum(font.Sprite.cursor_rect),
+                .{ .cell_width = 2, .grid_metrics = self.grid_metrics },
+            );
+            const glyph = mask.glyph;
+            const dpi = self.font_grid.resolver.collection.load_options.?.size.ydpi;
+            const height = @min(glyph.height, @max(1, dpi / font.face.default_dpi));
+            const width = self.grid_metrics.cell_width;
+            if (height == 0 or glyph.width < width * 2) return;
+
+            var x: usize = 0;
+            while (x < self.cells.size.columns) : (x += 2) {
+                try self.cells.add(self.alloc, .overline, .{
+                    .atlas = .grayscale,
+                    .grid_pos = .{ @intCast(x), y },
+                    .glyph_pos = .{ glyph.atlas_x, glyph.atlas_y },
+                    .glyph_size = .{ if (x + 1 < self.cells.size.columns) width * 2 else width, height },
+                    .bearings = .{ 0, @intCast(self.grid_metrics.cell_height + height / 2) },
+                    .color = .{ fg.r, fg.g, fg.b, 26 },
+                    // Keep the mask independent of cursor recoloring and text contrast.
+                    .bools = .{ .no_min_contrast = true, .is_cursor_glyph = true },
+                });
+            }
+        }
+
+        /// Add an overline decoration to the specified cell
         fn addOverline(
             self: *Self,
             x: terminal.size.CellCountInt,

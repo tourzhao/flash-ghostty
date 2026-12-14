@@ -57,6 +57,27 @@ struct FlashSurfaceNavigationPolicyTests {
         #expect(FlashSurfaceNavigationAction.scrollToBottom.bindingAction == "scroll_to_bottom")
     }
 
+    @Test func blockCopyPreservesOutputAndOmitsEmptyValues() {
+        #expect(FlashBlockPart.command.text(command: "ls", output: "abc") == "ls")
+        #expect(FlashBlockPart.output.text(command: "ls", output: "  文件\nabc") == "  文件\nabc")
+        #expect(FlashBlockPart.both.text(command: "ls", output: "  文件\nabc") == "ls\n  文件\nabc")
+        #expect(FlashBlockPart.output.text(command: "true", output: "") == nil)
+        #expect(FlashBlockPart.both.text(command: "true", output: "") == "true")
+    }
+
+    @Test @MainActor func blockPinsShareSlotsWithoutFallingBackToViewport() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        source.resolutions[42] = .valid(row: 14)
+        let result = model.addPin { 42 }
+        #expect(result == .added(.init(number: 1, bookmarkID: 42, isAvailable: true)))
+        #expect(model.addPin { 0 } == .unavailable)
+        #expect(source.createCount == 0)
+        #expect(model.scrollToPin(number: 1))
+        #expect(source.currentRow == 14)
+        #expect(model.addPin() == .duplicate(model.pins[0]))
+    }
+
     @Test(arguments: [
         (UInt64(24), UInt64(0), UInt64(24), false),
         (12, 0, 24, false),
@@ -246,9 +267,11 @@ struct FlashSurfaceNavigationPolicyTests {
         source.currentRow = 20
         let model = FlashSurfaceNavigationModel(bookmarkSource: source)
         _ = model.addPin()
-        model.updateGridSize(FlashSurfaceGridSize(columns: 80, rows: 24))
+        let initial = FlashSurfaceGridSize(columns: 80, rows: 24)
+        #expect(model.updateGridSize(initial))
+        #expect(!model.updateGridSize(initial))
         source.resolutions[1] = .valid(row: 35)
-        model.updateGridSize(FlashSurfaceGridSize(columns: 40, rows: 30))
+        #expect(model.updateGridSize(FlashSurfaceGridSize(columns: 40, rows: 30)))
         model.setSnapshot(snapshot(total: 80, length: 30, offset: 40))
 
         #expect(model.pins.count == 1)

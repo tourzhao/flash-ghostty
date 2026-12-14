@@ -18,6 +18,10 @@ final class FlashFileBrowserModel: ObservableObject {
     @Published private(set) var itemsRevision: UInt = 0
     @Published private(set) var currentDirectory: URL? {
         didSet {
+            // Also invalidate a dialog or navigation when A → B → A returns
+            // to the same path, or a new session adopts the previous root.
+            locationRevision &+= 1
+            ancestors = Self.ancestorDirectories(of: currentDirectory, in: sessionRoot)
             guard oldValue?.standardizedFileURL.path !=
                     currentDirectory?.standardizedFileURL.path else { return }
             rebindDirectoryMonitor()
@@ -28,9 +32,25 @@ final class FlashFileBrowserModel: ObservableObject {
     @Published var isPerformingOperation = false
     @Published private(set) var showingHiddenFiles: Bool
     @Published var errorMessage: String?
+    private(set) var locationRevision: UInt = 0
 
     var canGoBack: Bool { !backHistory.isEmpty }
     var canGoForward: Bool { !forwardHistory.isEmpty }
+
+    /// Lexical ancestors, nearest first. Resolve symlinks only when entering
+    /// a directory, on the filesystem actor.
+    private(set) var ancestors: [URL] = []
+
+    private static func ancestorDirectories(of currentDirectory: URL?, in sessionRoot: URL?) -> [URL] {
+        guard var directory = currentDirectory, let root = sessionRoot,
+              FlashFileBrowserPathPolicy.contains(directory, in: root) else { return [] }
+        var result: [URL] = []
+        for _ in root.pathComponents.count..<directory.pathComponents.count {
+            directory = FlashFileBrowserPathPolicy.standardized(directory.deletingLastPathComponent())
+            result.append(directory)
+        }
+        return result
+    }
 
     let fileSystem: any FlashFileBrowserFileSystem
     private let directoryMonitor: any FlashFileBrowserDirectoryMonitoring
@@ -483,8 +503,8 @@ final class FlashFileBrowserModel: ObservableObject {
         guard let destination = backHistory.last,
               let currentDirectory,
               let root = sessionRoot else { return }
-        guard await validateNavigationDestination(destination, root: root) else { return }
-
+        guard await validateNavigationDestination(destination, root: root),
+              backHistory.last == destination else { return }
         backHistory.removeLast()
         forwardHistory.append(currentDirectory)
         self.currentDirectory = destination
@@ -498,8 +518,10 @@ final class FlashFileBrowserModel: ObservableObject {
         guard let destination = forwardHistory.last,
               let currentDirectory,
               let root = sessionRoot else { return }
-        guard await validateNavigationDestination(destination, root: root) else { return }
-
+        // A paste can clear this stack while validation is suspended, even
+        // though the user is still viewing the same directory.
+        guard await validateNavigationDestination(destination, root: root),
+              forwardHistory.last == destination else { return }
         forwardHistory.removeLast()
         backHistory.append(currentDirectory)
         self.currentDirectory = destination
@@ -723,13 +745,13 @@ final class FlashFileBrowserModel: ObservableObject {
         }
 
         let requestedSessionID = synchronizedSessionID
-        let requestedCurrentDirectory = currentDirectory
+        let revision = locationRevision
         let isAllowed = await fileSystem.isNavigationAllowed(
             destination,
             allowedRoot: root
         )
-        guard requestedSessionID == synchronizedSessionID,
-              requestedCurrentDirectory == currentDirectory,
+        guard !Task.isCancelled, requestedSessionID == synchronizedSessionID,
+              revision == locationRevision,
               root == sessionRoot else { return false }
         guard isAllowed else {
             present(FlashFileBrowserFileSystemError.outsideWorkingDirectory)

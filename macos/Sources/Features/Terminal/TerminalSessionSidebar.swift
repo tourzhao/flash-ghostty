@@ -8,11 +8,11 @@ import SwiftUI
 /// renders the application-owned `SessionWorkspace`; the native group is only
 /// its presentation adapter. The terminal view remains unchanged on the right.
 struct TerminalSessionRootView: View {
-    static let minimumSidebarWidth: CGFloat = 220
-    static let maximumSidebarWidth: CGFloat = 360
+    static let minimumSidebarWidth = CGFloat(TerminalSessionSidebarPreferences.sidebarWidthRange.lowerBound)
+    static let maximumSidebarWidth = CGFloat(TerminalSessionSidebarPreferences.sidebarWidthRange.upperBound)
     static let sidebarDividerWidth: CGFloat = 7
     static let fileBrowserDividerWidth: CGFloat = 7
-    static let terminalMetadataHeight: CGFloat = 30
+    static let terminalMetadataHeight = FlashTheme.toolbarHeight
     static let minimumTerminalContentWidth: CGFloat = 240
 
     static var configuredSidebarWidth: CGFloat {
@@ -79,6 +79,11 @@ struct TerminalSessionRootView: View {
         TerminalSessionSidebarPreferences.sessionFontSizeKey,
         store: TerminalSessionSidebarPreferences.store
     ) private var storedSessionFontSize = TerminalSessionSidebarPreferences.defaultSessionFontSize
+
+    @AppStorage(
+        TerminalSessionSidebarPreferences.sessionRowHeightKey,
+        store: TerminalSessionSidebarPreferences.store
+    ) private var storedSessionRowHeight = TerminalSessionSidebarPreferences.defaultSessionRowHeight
 
     @AppStorage(
         TerminalSessionSidebarPreferences.sidebarWidthKey,
@@ -167,6 +172,7 @@ struct TerminalSessionRootView: View {
                 TerminalSessionSidebar(
                     controller: controller,
                     sessionFontSize: $storedSessionFontSize,
+                    sessionRowHeight: $storedSessionRowHeight,
                     refreshGeneration: refreshGeneration
                 )
                 .frame(width: CGFloat(sidebarWidth))
@@ -213,7 +219,7 @@ struct TerminalSessionRootView: View {
         ZStack {
             Color.clear
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(FlashTheme.border)
                 .frame(width: 1)
         }
             .frame(width: Self.sidebarDividerWidth)
@@ -272,7 +278,7 @@ struct TerminalSessionRootView: View {
         ZStack {
             Color.clear
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(FlashTheme.border)
                 .frame(width: 1)
         }
             .frame(width: Self.fileBrowserDividerWidth)
@@ -352,72 +358,107 @@ private struct TerminalWorkingDirectoryHeader: View {
         let url = metadata.workingDirectory
         let displayPath = SessionWorkingDirectory.displayPath(for: url)
 
-        HStack(spacing: 6) {
-            Spacer(minLength: 8)
-
+        HStack(spacing: 5) {
             Image(systemName: "folder")
-                .font(.system(size: fontSize, weight: .regular))
-                .foregroundStyle(Color(nsColor: .systemTeal))
+                .font(.system(size: 12))
+                .foregroundStyle(FlashTheme.secondaryText)
+                .padding(.horizontal, 4)
                 .accessibilityHidden(true)
 
-            Text("Directory")
-                .font(.system(size: fontSize, weight: .regular))
-                .foregroundStyle(Color(nsColor: .systemTeal))
-                .lineLimit(1)
-
             Text(displayPath ?? "Loading…")
-                .font(.system(
-                    size: fontSize,
-                    weight: .regular,
-                    design: .monospaced
-                ))
-                .foregroundStyle(displayPath == nil ? .tertiary : .primary)
+                .font(FlashTheme.font(fontSize))
+                .foregroundStyle(displayPath == nil ? FlashTheme.mutedText : FlashTheme.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .layoutPriority(1)
-                .frame(minWidth: 80, alignment: .trailing)
-                .help(url?.standardizedFileURL.path ?? "Waiting for the shell working directory")
+                .frame(minWidth: 36, maxWidth: .infinity, alignment: .leading)
+                .help(displayPath.map { $0 + " · Click to copy path" } ?? "Waiting for the shell working directory")
+                .onTapGesture { copyDirectory() }
+                .contextMenu {
+                    if displayPath != nil {
+                        Button("Copy Working Directory") { copyDirectory() }
+                        Button("Show in Finder") {
+                            if let url = metadata.workingDirectory, url.isFileURL {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                        }
+                    }
+                }
+                .accessibilityAction(named: Text("Copy Working Directory")) { copyDirectory() }
                 .accessibilityLabel("Working Directory")
                 .accessibilityValue(url?.standardizedFileURL.path ?? "Loading")
                 .accessibilityIdentifier("terminal-session-working-directory.text")
 
-            Button {
-                controller.toggleFileBrowser()
-            } label: {
-                Image(systemName: "sidebar.right")
-                    .font(.system(size: fontSize, weight: .regular))
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    paletteButton
+                    headerButton("magnifyingglass", "Find in Terminal") { controller.find(controller) }
+                    headerButton("rectangle.split.2x1", "Split Right") { controller.splitRight(controller) }
+                    headerButton("rectangle.split.1x2", "Split Down") { controller.splitDown(controller) }
+                    if controller.surfaceTree.isSplit {
+                        headerButton("arrow.up.left.and.arrow.down.right", "Toggle Pane Zoom") {
+                            controller.splitZoom(controller)
+                        }
+                    }
+                }.fixedSize()
+                paletteButton
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(
-                controller.fileBrowserIsVisible
-                    ? Color(nsColor: .systemTeal)
-                    : Color.secondary
-            )
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(Color.primary.opacity(0.06))
-            )
-            .help(controller.fileBrowserIsVisible ? "Hide File Sidebar" : "Show File Sidebar")
-            .accessibilityLabel(
-                controller.fileBrowserIsVisible ? "Hide File Sidebar" : "Show File Sidebar"
-            )
+            .layoutPriority(1)
+
+            headerButton("sidebar.right", controller.fileBrowserIsVisible ? "Hide File Sidebar" : "Show File Sidebar",
+                         selected: controller.fileBrowserIsVisible) {
+                controller.toggleFileBrowser()
+            }
             .accessibilityValue(controller.fileBrowserIsVisible ? "Shown" : "Hidden")
             .accessibilityIdentifier("terminal-file-sidebar.toggle")
         }
-        .padding(.horizontal, 10)
+        .padding(.leading, 8)
+        .padding(.trailing, 8)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .frame(height: height)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FlashTheme.sidebar)
         .overlay(alignment: .bottom) {
-            Divider()
+            FlashTheme.border.frame(height: 1)
         }
         // This HStack has its own identifier as well as an identified child.
         // Make the hierarchy explicit so the header identifier cannot overwrite
         // the working-directory StaticText exposed to UI automation.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("terminal-session-working-directory")
+    }
+
+    private var paletteButton: some View {
+        headerButton("command", "Command Palette", selected: controller.commandPaletteIsShowing) {
+            controller.toggleCommandPalette(nil)
+        }
+        .accessibilityIdentifier("terminal-session.command-palette")
+    }
+
+    private func headerButton(
+        _ icon: String,
+        _ title: String,
+        selected: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(selected ? FlashTheme.accent : FlashTheme.secondaryText)
+        .background(selected ? FlashTheme.hover : .clear, in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius))
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private func copyDirectory() {
+        guard let path = SessionWorkingDirectory.displayPath(for: metadata.workingDirectory) else { return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        if board.setString(path, forType: .string), let view = controller.focusedSurface {
+            NotificationCenter.default.post(name: .flashTerminalSelectionCopied, object: view)
+        }
     }
 }
 
@@ -447,7 +488,7 @@ private struct TerminalFileBrowserContainer: View, Equatable {
 /// nodes because the corresponding AppKit window is not selected.
 private struct TerminalSidebarPlaceholder: View {
     var body: some View {
-        Color(nsColor: .controlBackgroundColor)
+        FlashTheme.sidebar
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }

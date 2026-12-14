@@ -93,6 +93,11 @@ _entrypoint() {
 _ghostty_deferred_init() {
     builtin emulate -L zsh -o no_warn_create_global -o no_aliases
 
+    # Consume the per-surface setting once, so child shells do not inherit
+    # it. Only decorate the stock /etc/zshrc prompt when marking PS1 below.
+    builtin typeset -g _ghostty_context_prompt=${FLASH_ZSH_PROMPT-}
+    builtin unset FLASH_ZSH_PROMPT
+
     # Enable semantic markup with OSC 133.
     _ghostty_precmd() {
         builtin local -i cmd_status=$?
@@ -148,9 +153,45 @@ _ghostty_deferred_init() {
                     fi
                 fi
 
-                # Save the clean PS1/PS2 before we add marks.
+                if [[ -n ${_ghostty_marked_rprompt-} && $RPROMPT == $_ghostty_marked_rprompt ]]; then
+                    RPROMPT=$_ghostty_saved_rprompt
+                fi
+
+                # Save the clean prompts before we add marks.
                 _ghostty_saved_ps1=$PS1
                 _ghostty_saved_ps2=$PS2
+                _ghostty_saved_rprompt=$RPROMPT
+
+                # Use zsh's own path expansion (no shelling out or injecting
+                # directory names into a prompt subject to prompt_subst).
+                # Move once without erasing login messages. ZLE owns the
+                # input and normal scrolling takes over after startup.
+                builtin local prefix=''
+                if [[ ( $_ghostty_context_prompt == bottom || $_ghostty_context_prompt == top ) &&
+                      $PS1 == '%n@%m %1~ %# ' && -z $RPROMPT ]]; then
+                    if (( _ghostty_state == 0 )); then
+                        if [[ $_ghostty_context_prompt == bottom ]] && (( LINES > 2 )); then
+                            builtin print -rnu $_ghostty_fd -- $'\e['$(( LINES - 2 ))B
+                        fi
+                    else
+                        prefix=$'\n'
+                    fi
+                    PS1='%F{blue}%(4~|…/%3~|%~)%f'
+                    if (( _ghostty_state != 0 && cmd_status )); then
+                        PS1+="  %F{red}exit ${cmd_status}%f"
+                    fi
+                    PS1+=$'\n%F{cyan}%(!.#.>)%f '
+                fi
+
+                # A leading blank line is spacing between blocks. Anchor OSC
+                # 133 on the first visible line so it is navigable and the
+                # divider does not fall on an empty cell.
+                if (( ! ps1_changed )); then
+                    while [[ $PS1 == $'\n'* && $PS1 != $'\n' ]]; do
+                        prefix+=$'\n'
+                        PS1=${PS1#$'\n'}
+                    done
+                fi
 
                 # Add our marks. Since we always start from a clean PS1
                 # (either restored above or freshly set by a theme), we can
@@ -173,10 +214,19 @@ _ghostty_deferred_init() {
                 if (( ! ps1_changed )) && [[ $PS1 == *$'\n'* ]]; then
                     PS1=${PS1//$'\n'/$'\n'${mark2}}
                 fi
+                PS1=${prefix}${PS1}
 
                 # PS2 mark is needed when clearing the prompt on resize
                 [[ $PS2 == *[^%]% || $PS2 == % ]] && PS2=$PS2%
                 PS2=${mark2}${PS2}${markB}
+
+                # ZLE draws RPROMPT after the input marker. Keep the
+                # right-hand text visible but out of copied commands.
+                if [[ -n $RPROMPT && $RPROMPT != *$'\e]133;'* ]]; then
+                    [[ $RPROMPT == *[^%]% || $RPROMPT == % ]] && RPROMPT=$RPROMPT%
+                    RPROMPT=$'%{\e]133;P;k=r\a%}'${RPROMPT}${markB}
+                fi
+                _ghostty_marked_rprompt=$RPROMPT
 
                 # Save the marked PS1 so we can detect modifications
                 # by other hooks in the next cycle.
@@ -219,6 +269,9 @@ _ghostty_deferred_init() {
         if [[ -n ${_ghostty_saved_ps1+x} && $PS1 == $_ghostty_marked_ps1 ]]; then
             PS1=$_ghostty_saved_ps1
             PS2=$_ghostty_saved_ps2
+        fi
+        if [[ -n ${_ghostty_marked_rprompt-} && $RPROMPT == $_ghostty_marked_rprompt ]]; then
+            RPROMPT=$_ghostty_saved_rprompt
         fi
 
         # This will work incorrectly in the presence of a preexec hook that

@@ -322,6 +322,53 @@ struct FlashFileBrowserModelTests {
     }
 
     @Test
+    func forwardRevalidatesHistoryWhenPasteFinishesDuringNavigation() async throws {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        let root = makeRoot()
+        await model.synchronize(sessionID: SessionID(), directory: root)
+        await model.navigate(to: root.appendingPathComponent("src"))
+        await model.goBack()
+        try #require(model.canGoForward)
+
+        await fileSystem.setNavigationPaused(true)
+        let forward = Task { await model.goForward() }
+        let waiting = await waitUntil { await fileSystem.waitingForNavigation }
+        #expect(waiting)
+        await model.paste([makeRoot().appendingPathComponent("file.swift")])
+        #expect(!model.canGoForward)
+        await fileSystem.setNavigationPaused(false)
+        await forward.value
+
+        #expect(model.currentDirectory == root)
+        #expect(!model.canGoBack)
+        #expect(!model.canGoForward)
+    }
+
+    @Test
+    func directoryMenuStopsAtRootAndStaleCreationDoesNotFollowNavigation() async {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        let root = makeRoot()
+        let child = root.appendingPathComponent("Sources")
+        let nested = child.appendingPathComponent("Project Space")
+        await model.synchronize(sessionID: SessionID(), directory: root)
+        #expect(model.ancestors.isEmpty)
+        let revision = model.locationRevision
+        await model.navigate(to: nested)
+        #expect(model.ancestors == [child, root])
+        await model.create(.folder, named: "old", at: revision)
+        #expect(await fileSystem.recordedMutations.isEmpty)
+        await model.goBack()
+        await model.create(.file, named: "old.txt", at: revision)
+        #expect(await fileSystem.recordedMutations.isEmpty)
+        await model.create(.file, named: "new.txt", at: model.locationRevision)
+        #expect(await fileSystem.recordedMutations == [
+            .createFile(name: "new.txt", directory: root, allowedRoot: root)
+        ])
+    }
+
+    @Test
     func revealNestedFileNavigatesToParentAndReturnsCurrentRow() async {
         let fileSystem = ControlledFlashFileBrowserFileSystem()
         let root = makeRoot()
@@ -1651,6 +1698,7 @@ private actor ControlledFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
     }
 
     enum Mutation: Equatable, Sendable {
+        case createFile(name: String, directory: URL, allowedRoot: URL)
         case createFolder(name: String, directory: URL, allowedRoot: URL)
         case rename(
             item: URL,
@@ -1721,11 +1769,21 @@ private actor ControlledFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
         }
     }
 
+    private var navigationPaused = false
+    private(set) var waitingForNavigation = false
+
+    func setNavigationPaused(_ paused: Bool) {
+        navigationPaused = paused
+    }
+
     func isNavigationAllowed(
         _ directory: URL,
         allowedRoot: URL
-    ) -> Bool {
-        FlashFileBrowserPathPolicy.contains(directory, in: allowedRoot) &&
+    ) async -> Bool {
+        waitingForNavigation = true
+        while navigationPaused { await Task.yield() }
+        waitingForNavigation = false
+        return FlashFileBrowserPathPolicy.contains(directory, in: allowedRoot) &&
             FlashFileBrowserPathPolicy.containsResolved(directory, in: allowedRoot)
     }
 
@@ -1891,6 +1949,15 @@ private actor ControlledFlashFileBrowserFileSystem: FlashFileBrowserFileSystem {
             .contains {
                 $0.url.standardizedFileURL.path == path && $0.isHidden
             }
+    }
+
+    func createFile(
+        named name: String,
+        in directory: URL,
+        allowedRoot: URL
+    ) throws -> URL {
+        recordedMutations.append(.createFile(name: name, directory: directory, allowedRoot: allowedRoot))
+        return directory.appendingPathComponent(name).standardizedFileURL
     }
 
     func createFolder(

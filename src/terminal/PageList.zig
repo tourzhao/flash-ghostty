@@ -5777,11 +5777,13 @@ pub fn shiftContentPins(
         .down => last,
     };
     removed_last.x = removed_last.node.cols() - 1;
+    var expired = false;
     for (self.tracked_pins.keys()) |p| {
         if (p == self.viewport_pin or !p.invalidate_on_delete or p.garbage or
             !p.isBetween(first, last)) continue;
         if (p.isBetween(removed_first, removed_last)) {
             p.garbage = true;
+            expired = true;
             continue;
         }
         const moved = switch (direction) {
@@ -5791,6 +5793,9 @@ pub fn shiftContentPins(
         p.node = moved.node;
         p.y = moved.y;
     }
+    // A line deletion can retire a bookmark without changing the scrollbar
+    // geometry. Wake its observers once, not for ordinary line movement.
+    if (expired) self.advanceContentGeneration();
 }
 
 /// Returns the pin for the given point. The pin is NOT tracked so it

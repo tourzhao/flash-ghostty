@@ -1,5 +1,6 @@
 const builtin = @import("builtin");
 const std = @import("std");
+const cli = @import("../cli.zig");
 const inputpkg = @import("../input.zig");
 const global = @import("../global.zig");
 const String = @import("../main_c.zig").String;
@@ -75,6 +76,23 @@ export fn ghostty_config_load_file(self: *Config, path: [*:0]const u8) void {
     };
 }
 
+/// Select a theme using normal configuration precedence and replay semantics.
+/// An embedding host may call this before loading files and CLI arguments to
+/// supply a product default that explicit user themes can replace or clear.
+/// The theme file is read during finalization, like the "theme" config key.
+export fn ghostty_config_load_theme(self: *Config, name: [*:0]const u8) bool {
+    const argument = std.fmt.allocPrint(self.arenaAlloc(), "--theme={s}", .{
+        std.mem.span(name),
+    }) catch return false;
+    var it = cli.args.sliceIterator(&.{argument});
+    const diagnostics_before = self._diagnostics.items().len;
+    self.loadIter(global.alloc(), &it) catch |err| {
+        log.err("error selecting theme err={}", .{err});
+        return false;
+    };
+    return self._diagnostics.items().len == diagnostics_before;
+}
+
 /// Load the configuration from the user-specified configuration
 /// file locations in the previously loaded configuration. This will
 /// recursively continue to load up to a built-in limit.
@@ -88,6 +106,16 @@ export fn ghostty_config_finalize(self: *Config) void {
     self.finalize() catch |err| {
         log.err("error finalizing config err={}", .{err});
     };
+}
+
+/// Set an embedding host's fallback font before finalization. Explicit fonts
+/// from configuration files, CLI arguments, and themes remain authoritative.
+export fn ghostty_config_set_default_font_family(self: *Config, family: ?[*:0]const u8) bool {
+    self.setDefaultFontFamily(if (family) |value| std.mem.span(value) else null) catch |err| {
+        log.err("error setting default font family err={}", .{err});
+        return false;
+    };
+    return true;
 }
 
 export fn ghostty_config_get(
@@ -145,6 +173,44 @@ export fn ghostty_config_open_path() String {
 const Diagnostic = extern struct {
     message: [*:0]const u8 = "",
 };
+
+test "host font fallback C API copies and clears values" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    var name = [_:0]u8{ 'H', 'a', 'c', 'k' };
+    try testing.expect(ghostty_config_set_default_font_family(&cfg, &name));
+    name[0] = 'X';
+    try testing.expectEqualStrings("Hack", cfg._default_font_family.?);
+    try testing.expect(ghostty_config_set_default_font_family(&cfg, ""));
+    try testing.expect(cfg._default_font_family == null);
+    try testing.expect(ghostty_config_set_default_font_family(&cfg, "Hack"));
+    try testing.expect(ghostty_config_set_default_font_family(&cfg, null));
+    try testing.expect(cfg._default_font_family == null);
+}
+
+test "host theme C API preserves replay and explicit overrides" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    var name = [_:0]u8{ 'D', 'a', 'r', 'k' };
+    try testing.expect(ghostty_config_load_theme(&cfg, &name));
+    name[0] = 'X';
+    try testing.expectEqualStrings("Dark", cfg.theme.?.dark);
+    try testing.expect(cfg._replay_steps.items.len > 0);
+
+    var it = cli.args.sliceIterator(&.{ "--theme=light:Paper,dark:Night", "--background=abcdef" });
+    try cfg.loadIter(testing.allocator, &it);
+    try testing.expectEqualStrings("Paper", cfg.theme.?.light);
+    try testing.expectEqualStrings("Night", cfg.theme.?.dark);
+    try testing.expectEqual(Config.Color{ .r = 0xAB, .g = 0xCD, .b = 0xEF }, cfg.background);
+
+    var reset = cli.args.sliceIterator(&.{"--theme="});
+    try cfg.loadIter(testing.allocator, &reset);
+    try testing.expect(cfg.theme == null);
+}
 
 test "ghostty_config_get: bool" {
     const testing = std.testing;
