@@ -2,18 +2,19 @@ import SwiftUI
 import GhosttyKit
 
 func sortedTerminalPaletteOptions(_ options: [CommandOption]) -> [CommandOption] {
-    options.sorted { lhs, rhs in
-        let lhsTitle = lhs.title.replacingOccurrences(of: ":", with: "\t")
-        let rhsTitle = rhs.title.replacingOccurrences(of: ":", with: "\t")
-        let comparison = lhsTitle.localizedCaseInsensitiveCompare(rhsTitle)
+    // Normalize once per title. Sort indices so the comparator never
+    // recreates strings or moves entire options through the sort.
+    let titles = options.map { $0.title.replacingOccurrences(of: ":", with: "\t") }
+    return options.indices.sorted { lhs, rhs in
+        let comparison = titles[lhs].localizedCaseInsensitiveCompare(titles[rhs])
         if comparison != .orderedSame {
             return comparison == .orderedAscending
         }
-        if let lhsKey = lhs.sortKey, let rhsKey = rhs.sortKey {
+        if let lhsKey = options[lhs].sortKey, let rhsKey = options[rhs].sortKey {
             return lhsKey < rhsKey
         }
         return false
-    }
+    }.map { options[$0] }
 }
 
 struct TerminalCommandPaletteView: View {

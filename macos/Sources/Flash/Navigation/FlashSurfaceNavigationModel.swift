@@ -104,7 +104,8 @@ struct FlashSurfacePinState: Equatable {
         guard let index = pins.firstIndex(where: { $0.number == number }) else {
             return
         }
-        pins[index].isAvailable = available
+        // Preserve the shared array storage on unchanged scroll frames.
+        if pins[index].isAvailable != available { pins[index].isAvailable = available }
     }
 }
 

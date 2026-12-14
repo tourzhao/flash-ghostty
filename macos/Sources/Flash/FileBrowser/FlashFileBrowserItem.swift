@@ -165,6 +165,24 @@ extension FlashFileBrowserItem {
 }
 
 enum FlashFileBrowserPathPolicy {
+    /// A row's literal name is already available from directory enumeration.
+    /// Compare that inexpensive value first, then verify the entire lexical
+    /// path for the matching entry without resolving symlinks.
+    struct RevealTarget {
+        private let name: String
+        private let path: String
+
+        init(_ url: URL) {
+            let target = FlashFileBrowserPathPolicy.standardized(url)
+            name = target.lastPathComponent
+            path = target.path
+        }
+
+        func matches(_ item: FlashFileBrowserItem) -> Bool {
+            item.name == name && item.url.path == path
+        }
+    }
+
     /// Copy the name as shown in this session, without resolving a symlink
     /// into an unrelated absolute location or treating sibling prefixes as roots.
     static func relativePath(_ candidate: URL, in root: URL) -> String? {

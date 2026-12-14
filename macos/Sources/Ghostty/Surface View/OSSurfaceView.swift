@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import GhosttyKit
 import SwiftUI
@@ -43,6 +44,22 @@ extension Ghostty {
 
         // The hovered URL string
         @Published var hoverUrl: String?
+
+        // Only the drag handle and command overlay need pointer samples.
+        // Publishing these on the surface itself would invalidate every
+        // observer on every mouse move, even while selecting text.
+        private let mouseLocations = CurrentValueSubject<CGPoint?, Never>(nil)
+
+        var mouseLocationInSurface: CGPoint? {
+            get { mouseLocations.value }
+            set {
+                if newValue != mouseLocations.value { mouseLocations.send(newValue) }
+            }
+        }
+
+        var mouseLocationPublisher: AnyPublisher<CGPoint?, Never> {
+            mouseLocations.eraseToAnyPublisher()
+        }
 
         // The progress report (if any)
         @Published var progressReport: Action.ProgressReport?

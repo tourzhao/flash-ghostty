@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// Global, user-adjustable presentation preferences for the session sidebar.
@@ -76,7 +77,7 @@ enum TerminalSessionName {
 
 /// Derive labels from the same bounded metadata used for search. Never read
 /// terminal contents or a project directory while rendering the sidebar.
-struct TerminalSessionSidebarLabel {
+struct TerminalSessionSidebarLabel: Equatable {
     let name: String?
     let tool: TerminalSessionTool
     let instruction: String?
@@ -111,6 +112,54 @@ struct TerminalSessionSidebarLabel {
             toolName.localizedCaseInsensitiveContains(query) ||
             instruction?.localizedCaseInsensitiveContains(query) == true ||
             path?.localizedCaseInsensitiveContains(query) == true
+    }
+}
+
+/// The live sidebar owns these subscriptions. Keep at most one match per
+/// controller, keyed by its object identity so restored tabs can reuse a
+/// session ID without inheriting an old controller's observations.
+@MainActor
+final class TerminalSessionSidebarSearch: ObservableObject {
+    private struct Match {
+        let query: String
+        let label: TerminalSessionSidebarLabel
+        let visible: Bool
+    }
+
+    @Published private var membershipRevision: UInt = 0
+    private var cache: [ObjectIdentifier: Match] = [:]
+    private var observations: [ObjectIdentifier: AnyCancellable] = [:]
+
+    func matches(_ id: ObjectIdentifier, query: String, label: TerminalSessionSidebarLabel) -> Bool {
+        if let cached = cache[id], cached.query == query, cached.label == label {
+            return cached.visible
+        }
+        let visible = label.matches(query)
+        cache[id] = Match(query: query, label: label, visible: visible)
+        return visible
+    }
+
+    func observe<P: Publisher>(_ id: ObjectIdentifier, updates: () -> P)
+        where P.Output == TerminalSessionSidebarLabel, P.Failure == Never {
+        guard observations[id] == nil else { return }
+        observations[id] = updates().sink { [weak self] label in
+            guard let self, let cached = self.cache[id], cached.label != label else { return }
+            // Combine delivers the incoming values before @Published storage
+            // changes. Use those values directly. Rows refresh their own text.
+            if self.matches(id, query: cached.query, label: label) != cached.visible {
+                self.membershipRevision &+= 1
+            }
+        }
+    }
+
+    func retainSources(_ sources: [ObjectIdentifier]) {
+        let live = Set(sources)
+        observations = observations.filter { live.contains($0.key) }
+        cache = cache.filter { live.contains($0.key) }
+    }
+
+    func stopObserving() {
+        observations.removeAll()
     }
 }
 

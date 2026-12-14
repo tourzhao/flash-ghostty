@@ -5,6 +5,7 @@ const Terminal = @import("Terminal.zig");
 const Screen = @import("Screen.zig");
 const Pin = @import("PageList.zig").Pin;
 const Selection = @import("Selection.zig");
+const PageFormatter = @import("formatter.zig").PageFormatter;
 const testing = std.testing;
 const Block = @This();
 
@@ -86,6 +87,7 @@ pub fn latest(t: *Terminal) ?Block {
 }
 
 pub const max_rows = 65536;
+const max_cells = 8 * 1024 * 1024;
 
 pub const Text = struct {
     command: [:0]const u8,
@@ -97,50 +99,72 @@ pub const Text = struct {
     }
 };
 
+/// Keep the copy limit independent of the current viewport width. History
+/// pages may have different column counts while reflow is pending.
+fn checkOutputSize(self: Block, first: Pin, budget: usize) !void {
+    var remaining = budget;
+    var pages = first.pageIterator(.right_down, self.end);
+    while (pages.next()) |chunk| {
+        const count = @as(usize, chunk.end - chunk.start) * chunk.node.cols();
+        if (count > remaining) return error.BlockTooLarge;
+        remaining -= count;
+    }
+}
+
+/// The first output cell is known. Skip padding from the other end so
+/// only the formatter visits the body of a long output.
+fn outputEnd(self: Block, start: Pin) Pin {
+    var rows = self.end.rowIterator(.left_up, start);
+    while (rows.next()) |row| {
+        const cells = row.cells(.all);
+        var x = cells.len;
+        while (x > 0) {
+            x -= 1;
+            if (cells[x].semantic_content == .output and cells[x].hasText()) return row.right(x);
+        }
+    }
+    unreachable; // start itself is a nonempty output cell.
+}
+
 /// Preserve actual line breaks, combine soft wraps, and omit PS1, PS2,
 /// right prompts and the blank padding rows between commands.
 pub fn read(self: Block, screen: *Screen, alloc: std.mem.Allocator, include_output: bool) !Text {
     var command: std.Io.Writer.Allocating = .init(alloc);
     defer command.deinit();
     var output_start: ?Pin = null;
-    var output_end: ?Pin = null;
-    var row = self.prompt;
-    var cells_left: usize = 8 * 1024 * 1024;
+    var rows = self.prompt.rowIterator(.right_down, self.end);
+    var cells_left: usize = max_cells;
     var continuation = false;
-    while (true) {
+    while (rows.next()) |row| {
         const cells = row.cells(.all);
         if (cells.len > cells_left) return error.BlockTooLarge;
-        cells_left -= cells.len;
-        var input_start: ?Pin = null;
-        var input_end: ?Pin = null;
+        var line: PageFormatter = .init(row.node.page(), .{ .emit = .plain, .unwrap = true, .trim = false });
+        line.start_y = row.y;
+        line.end_y = row.y;
         for (cells, 0..) |*cell, x| {
             if (!cell.hasText()) continue;
-            const pin = row.right(x);
             switch (cell.semantic_content) {
                 .prompt => {},
                 .input => {
-                    if (input_start == null) input_start = pin;
-                    input_end = pin;
+                    if (line.end_x == null) line.start_x = @intCast(x);
+                    line.end_x = @intCast(x);
                 },
                 .output => {
-                    if (output_start == null) output_start = pin;
-                    output_end = pin;
+                    output_start = row.right(x);
+                    break;
                 },
             }
         }
-        if (input_start) |from| {
+        if (line.end_x != null) {
             if (!continuation and command.writer.end != 0) try command.writer.writeByte('\n');
-            const line = try screen.selectionString(alloc, .{
-                .sel = Selection.init(from, input_end.?, false),
-                .trim = false,
-            });
-            defer alloc.free(line);
-            try command.writer.writeAll(line);
+            try line.format(&command.writer);
         }
+        if (output_start != null) {
+            if (include_output) try self.checkOutputSize(row, cells_left);
+            break;
+        }
+        cells_left -= cells.len;
         continuation = row.rowAndCell().row.wrap;
-        if (!include_output and output_start != null) break;
-        if (row.node == self.end.node and row.y == self.end.y) break;
-        row = row.down(1) orelse return error.InvalidBlock;
     }
     const input = try command.toOwnedSliceSentinel(0);
     errdefer alloc.free(input);
@@ -148,7 +172,7 @@ pub fn read(self: Block, screen: *Screen, alloc: std.mem.Allocator, include_outp
         .command = input,
         .output = if (include_output and output_start != null)
             try screen.selectionString(alloc, .{
-                .sel = Selection.init(output_start.?, output_end.?, false),
+                .sel = Selection.init(output_start.?, self.outputEnd(output_start.?), false),
                 .trim = false,
             })
         else
@@ -179,6 +203,39 @@ test "command blocks: two-line prompt, wrapped text, output, inline draft and al
     stream.nextSlice("\x1b[?1049h");
     try testing.expect(latest(&t) == null);
     try testing.expect(at(&t, t.screens.active.pages.getTopLeft(.viewport), 10) == null);
+}
+
+test "command blocks: output across pages, copy budget and trailing blank rows" {
+    const alloc = testing.allocator;
+    var t = try Terminal.init(testing.io, alloc, .{
+        .cols = 120,
+        .rows = 10,
+        .max_scrollback_bytes = 4 * 1024 * 1024,
+    });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b]133;A\x07$ \x1b]133;B\x07echo 中\r\n\x1b]133;C\x07");
+    const count: usize = t.screens.active.cursor.page_pin.node.capacity().rows;
+    for (0..count) |_| stream.nextSlice("abc\r\n");
+    stream.nextSlice("\r\n  end  \r\n\r\n\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07draft");
+    const block = latest(&t).?;
+    try testing.expect(block.prompt.node != block.end.node);
+    const cells = (block.rows_before + block.rows_after + 1) * 120;
+    try block.checkOutputSize(block.prompt, cells);
+    try testing.expectError(error.BlockTooLarge, block.checkOutputSize(block.prompt, cells - 1));
+
+    const data = try block.read(t.screens.active, alloc, true);
+    defer data.deinit(alloc);
+    try testing.expectEqualStrings("echo 中", data.command);
+    const output = data.output.?;
+    try testing.expectEqual(count * 4 + "\n  end  ".len, output.len);
+    for (0..count) |i| try testing.expectEqualStrings("abc\n", output[i * 4 ..][0..4]);
+    try testing.expectEqualStrings("\n  end  ", output[count * 4 ..]);
+    const command = try block.read(t.screens.active, alloc, false);
+    defer command.deinit(alloc);
+    try testing.expectEqualStrings(data.command, command.command);
+    try testing.expect(command.output == null);
 }
 
 test "command blocks: right prompt on a continuation does not start a new block" {

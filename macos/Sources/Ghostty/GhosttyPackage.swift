@@ -66,9 +66,13 @@ extension Ghostty {
         }
 
         var string: String {
-            guard let ptr = cString.ptr else { return "" }
-            let data = Data(bytes: ptr, count: Int(cString.len))
-            return String(data: data, encoding: .utf8) ?? ""
+            // Decode directly from the length-delimited core buffer. The
+            // owner must survive validation even when created as a temporary.
+            withExtendedLifetime(self) {
+                guard let ptr = cString.ptr else { return "" }
+                let bytes = UnsafeRawBufferPointer(start: ptr, count: Int(cString.len))
+                return String(bytes: bytes, encoding: .utf8) ?? ""
+            }
         }
 
         deinit {

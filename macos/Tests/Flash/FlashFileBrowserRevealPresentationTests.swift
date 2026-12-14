@@ -15,7 +15,7 @@ struct FlashFileBrowserRevealPresentationTests {
             FlashFileBrowserRevealPresentation.resolve(
                 requestID: requestID,
                 target: target,
-                in: [last, target, first]
+                in: snapshot([last, target, first])
             )
         )
 
@@ -39,7 +39,7 @@ struct FlashFileBrowserRevealPresentationTests {
             FlashFileBrowserRevealPresentation.resolve(
                 requestID: UUID(),
                 target: target,
-                in: [other]
+                in: snapshot([other])
             ) == nil
         )
     }
@@ -52,7 +52,7 @@ struct FlashFileBrowserRevealPresentationTests {
             FlashFileBrowserRevealPresentation.resolve(
                 requestID: UUID(),
                 target: target,
-                in: [target, other]
+                in: snapshot([target, other])
             )
         )
 
@@ -67,6 +67,30 @@ struct FlashFileBrowserRevealPresentationTests {
                 currentDirectory: URL(fileURLWithPath: "/tmp"),
                 presentedItems: [other, target]
             ) == nil
+        )
+    }
+
+    @Test
+    func rejectsMismatchedSnapshotIndex() {
+        let target = makeItem("target.swift", inode: 1)
+        let replacement = makeItem("target.swift", inode: 2)
+        for staleRow in [0, 1] {
+            let stale = FlashFileBrowserPresentationSnapshot(
+                items: [replacement],
+                availableFileTypes: [],
+                rowByItemID: [target.id: staleRow]
+            )
+            #expect(FlashFileBrowserRevealPresentation.resolve(
+                requestID: UUID(), target: target, in: stale
+            ) == nil)
+        }
+    }
+
+    private func snapshot(_ items: [FlashFileBrowserItem]) -> FlashFileBrowserPresentationSnapshot {
+        .init(
+            items: items,
+            availableFileTypes: [],
+            rowByItemID: Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0) })
         )
     }
 

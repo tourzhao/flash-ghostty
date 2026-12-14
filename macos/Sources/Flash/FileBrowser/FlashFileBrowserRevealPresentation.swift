@@ -13,11 +13,11 @@ struct FlashFileBrowserRevealPresentation: Equatable {
     static func resolve(
         requestID: UUID,
         target: FlashFileBrowserItem,
-        in presentedItems: [FlashFileBrowserItem]
+        in snapshot: FlashFileBrowserPresentationSnapshot
     ) -> Self? {
-        guard let rowIndex = presentedItems.firstIndex(where: {
-            $0.id == target.id
-        }) else { return nil }
+        guard let rowIndex = snapshot.rowByItemID[target.id],
+              snapshot.items.indices.contains(rowIndex),
+              snapshot.items[rowIndex].id == target.id else { return nil }
 
         return .init(
             requestID: requestID,

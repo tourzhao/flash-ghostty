@@ -47,8 +47,7 @@ struct FlashSurfaceNavigationOverlay: View {
         .onReceive(gridSizePublisher) { gridSize in
             if navigationModel.updateGridSize(gridSize) { hoveredBlock = nil }
         }
-        .onReceive(surfaceView.$mouseLocationInSurface
-            .removeDuplicates()
+        .onReceive(surfaceView.mouseLocationPublisher
             .throttle(for: .milliseconds(60), scheduler: DispatchQueue.main, latest: true)
         ) { point in
             guard !hoveringActions else { return }

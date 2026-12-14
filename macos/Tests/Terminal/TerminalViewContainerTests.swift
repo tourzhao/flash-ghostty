@@ -456,6 +456,69 @@ struct TerminalSessionNameTests {
     }
 }
 
+@MainActor
+struct TerminalSessionSidebarSearchTests {
+    private func label(_ text: String) -> TerminalSessionSidebarLabel {
+        TerminalSessionSidebarLabel(name: nil, tool: .terminal, instruction: text, directory: nil)
+    }
+
+    @Test func typingAndMembershipChangesReuseTheExistingSubscription() {
+        let search = TerminalSessionSidebarSearch()
+        let source = CurrentValueSubject<TerminalSessionSidebarLabel, Never>(label("build"))
+        let id = ObjectIdentifier(source)
+        var changes = 0
+        var subscriptions = 0
+        let observation = search.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        for query in ["p", "py", "python"] {
+            #expect(!search.matches(id, query: query, label: source.value))
+            search.observe(id) {
+                subscriptions += 1
+                return source
+            }
+        }
+        #expect(subscriptions == 1)
+        source.send(label("pylint"))
+        #expect(changes == 0)
+        source.send(label("python -V"))
+        source.send(label("Python myscript.py"))
+        #expect(changes == 1)
+        #expect(search.matches(id, query: "python", label: source.value))
+        source.send(label("build"))
+        #expect(changes == 2)
+        #expect(!search.matches(id, query: "python", label: source.value))
+    }
+
+    @Test func hidingAndRemovingSessionsCancelAndRestoreObservations() {
+        let search = TerminalSessionSidebarSearch()
+        let first = CurrentValueSubject<TerminalSessionSidebarLabel, Never>(label("build"))
+        let second = CurrentValueSubject<TerminalSessionSidebarLabel, Never>(label("test"))
+        var changes = 0
+        let observation = search.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        for source in [first, second] {
+            let id = ObjectIdentifier(source)
+            _ = search.matches(id, query: "build", label: source.value)
+            search.observe(id) { source }
+        }
+        search.retainSources([ObjectIdentifier(second)])
+        first.send(label("run"))
+        #expect(changes == 0)
+        second.send(label("build"))
+        #expect(changes == 1)
+        search.stopObserving()
+        second.send(label("lint"))
+        #expect(changes == 1)
+        search.observe(ObjectIdentifier(second)) { second }
+        #expect(changes == 2)
+        search.retainSources([])
+        second.send(label("build"))
+        #expect(changes == 2)
+    }
+}
+
 struct TerminalSessionToolTests {
     @Test func detectsCodexFromDynamicTerminalTitle() {
         #expect(TerminalSessionTool.detect(fromDynamicTitle: "codex") == .codex)

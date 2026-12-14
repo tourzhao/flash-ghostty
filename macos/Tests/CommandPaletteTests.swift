@@ -94,6 +94,37 @@ struct CommandPaletteFilterTests {
         #expect([second, first].filteredAndSorted(query: "new") == [second, first])
     }
 
+    @Test func initialsKeepUnicodeBoundariesAndFieldRanking() throws {
+        let title = "  Éditeur\tde   项目\n📂 Files"
+        let byTitle = option(title: title)
+        let bySubtitle = option(title: "Other", subtitle: title)
+        let byDescription = option(title: "Shell", description: title)
+        let options = [byDescription, bySubtitle, byTitle]
+        let query = "é项📂"
+        #expect(PaletteSearch(query).results(in: options) == [byTitle, bySubtitle, byDescription])
+        #expect(PaletteSearch("é项📂📂").results(in: options).isEmpty)
+        let indices = try #require(title.matchedIndices(for: query))
+        #expect(String(indices.map { title[$0] }) == "É项📂")
+    }
+
+    @Test func colorMatchesOutrankTextWithoutChangingTieOrder() throws {
+        let name = try #require(NSColor.colorNames.first(where: { NSColor(named: $0) != nil }))
+        let color = Color(nsColor: try #require(NSColor(named: name)))
+        let first = option(title: "One", leadingColor: color)
+        let second = option(title: "Two", leadingColor: color)
+        let text = option(title: name)
+        let options = [text, first, second]
+        #expect(PaletteSearch(name).results(in: options) == [first, second, text])
+        #expect(PaletteSearch("One").results(in: options) == [first])
+    }
+
+    @Test func colonPrefixesSortBeforeLongerCommandsWithoutChangingTitles() {
+        let longer = option(title: "Focus Next: pane")
+        let shorter = option(title: "Focus: shell")
+        let options = sortedTerminalPaletteOptions([longer, shorter])
+        #expect(options.map(\.title) == ["Focus: shell", "Focus Next: pane"])
+    }
+
     /// Equal titles use their sort keys independent of input order.
     @Test func equalTitlesUseSortKey() {
         let firstKey = NSObject()

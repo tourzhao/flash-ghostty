@@ -60,16 +60,23 @@ struct FlashFileBrowserPresentationSnapshot: Equatable, Sendable {
     func resolveSelection(
         _ selectedIDs: Set<FlashFileBrowserItem.ID>
     ) -> [FlashFileBrowserItem]? {
-        guard !selectedIDs.isEmpty else { return nil }
-
-        let locatedItems = selectedIDs.compactMap { id -> (Int, FlashFileBrowserItem)? in
-            guard let row = rowByItemID[id], items.indices.contains(row) else {
-                return nil
-            }
-            return (row, items[row])
+        guard !selectedIDs.isEmpty, selectedIDs.count <= items.count else { return nil }
+        // Select All is already in display order. Check membership because
+        // a refresh may replace a file while leaving the row count unchanged.
+        if selectedIDs.count == items.count {
+            guard items.allSatisfy({ selectedIDs.contains($0.id) }) else { return nil }
+            return items
         }
-        guard locatedItems.count == selectedIDs.count else { return nil }
-        return locatedItems.sorted { $0.0 < $1.0 }.map(\.1)
+
+        // Sort only offsets, keeping complete item records out of the sort.
+        var rows: [Int] = []
+        rows.reserveCapacity(selectedIDs.count)
+        for id in selectedIDs {
+            guard let row = rowByItemID[id], items.indices.contains(row), items[row].id == id else { return nil }
+            rows.append(row)
+        }
+        rows.sort()
+        return rows.map { items[$0] }
     }
 }
 

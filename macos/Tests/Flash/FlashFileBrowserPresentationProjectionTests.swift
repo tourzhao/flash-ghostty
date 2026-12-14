@@ -127,6 +127,19 @@ struct FileBrowserProjectionTests {
     }
 
     @Test
+    func staleRowIndexCannotSelectAReplacementFile() {
+        let old = makeItem("report.swift", inode: 1)
+        let replacement = makeItem("report.swift", inode: 2)
+        let other = makeItem("notes.txt", inode: 3)
+        let snapshot = FlashFileBrowserPresentationSnapshot(
+            items: [replacement, other], availableFileTypes: [],
+            rowByItemID: [old.id: 0, other.id: 1]
+        )
+        #expect(snapshot.resolveSelection([old.id]) == nil)
+        #expect(snapshot.resolveSelection([old.id, other.id]) == nil)
+    }
+
+    @Test
     func selectionUsesTheRowIndexWithoutDuplicatingItemStorage() {
         let first = makeItem("first.swift", inode: 1)
         let second = makeItem("second.swift", inode: 2)
@@ -148,6 +161,22 @@ struct FileBrowserProjectionTests {
         #expect(projection.snapshot.reconciledSelection(["stale-id"]).isEmpty)
         #expect(projection.snapshot.resolveSelection(["stale-id"]) == nil)
         #expect(projection.snapshot.resolveSelection([]) == nil)
+    }
+
+    @Test
+    func selectionPreservesDisplayOrderAndRejectsAReplacedItemEvenAfterSelectAll() {
+        let first = makeItem("file1", inode: 1)
+        let second = makeItem("file2", inode: 2)
+        let last = makeItem("file10", inode: 3)
+        let replaced = makeItem("file2", inode: 4)
+        let snapshot = FlashFileBrowserPresentationProjector.project(
+            makeInput(items: [last, first, second], sort: .projectOrder)
+        ).snapshot
+
+        #expect(snapshot.resolveSelection([last.id, first.id]) == [first, last])
+        #expect(snapshot.resolveSelection([last.id, first.id, second.id]) == snapshot.items)
+        #expect(snapshot.resolveSelection([first.id, replaced.id, last.id]) == nil)
+        #expect(snapshot.resolveSelection([last.id, replaced.id]) == nil)
     }
 
     @Test

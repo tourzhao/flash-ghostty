@@ -721,14 +721,8 @@ final class FlashFileBrowserModel: ObservableObject {
     }
 
     private func listedItem(at url: URL) -> FlashFileBrowserItem? {
-        let path = FlashFileBrowserPathPolicy.standardized(url).path
-        return items.first {
-            itemURL($0).path == path
-        }
-    }
-
-    private func itemURL(_ item: FlashFileBrowserItem) -> URL {
-        FlashFileBrowserPathPolicy.standardized(item.url)
+        let target = FlashFileBrowserPathPolicy.RevealTarget(url)
+        return items.first(where: target.matches)
     }
 
     func present(_ error: any Error) {

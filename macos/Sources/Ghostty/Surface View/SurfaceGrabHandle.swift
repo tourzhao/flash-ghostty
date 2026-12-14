@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 extension Ghostty {
@@ -14,6 +15,7 @@ extension Ghostty {
 
         @State private var isHovering: Bool = false
         @State private var isDragging: Bool = false
+        @State private var pointerInHoverRegion = false
 
         private var handleVisible: Bool {
             switch dragHandle {
@@ -47,10 +49,7 @@ extension Ghostty {
             // If we're hovering or actively dragging, always visible
             if isHovering || isDragging { return true }
 
-            // Require our mouse location to be within the top area of the
-            // surface.
-            guard let mouseLocation = surfaceView.mouseLocationInSurface else { return false }
-            return Self.isInHoverRegion(mouseLocation, in: surfaceView.bounds)
+            return pointerInHoverRegion
         }
 
         var body: some View {
@@ -74,6 +73,11 @@ extension Ghostty {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .onReceive(surfaceView.mouseLocationPublisher) { point in
+                    guard dragHandle == .auto else { return }
+                    let inside = point.map { Self.isInHoverRegion($0, in: surfaceView.bounds) } ?? false
+                    if inside != pointerInHoverRegion { pointerInHoverRegion = inside }
+                }
             }
         }
 

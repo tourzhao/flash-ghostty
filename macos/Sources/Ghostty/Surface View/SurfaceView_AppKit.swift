@@ -148,12 +148,8 @@ extension Ghostty {
         // Whether the pointer should be visible or not
         @Published private(set) var pointerStyle: CursorStyle = .horizontalText
 
-        // Whether the mouse is currently over this surface
-        @Published private(set) var mouseOverSurface: Bool = false
-
-        // The last known mouse location in the surface's local coordinate space,
-        // used by overlays such as the split drag handle reveal region.
-        @Published private(set) var mouseLocationInSurface: CGPoint?
+        // A drag can keep reporting positions after the tracking area exits.
+        private(set) var mouseOverSurface: Bool = false
 
         // Whether the cursor is currently visible (not hidden by typing, etc.)
         @Published private(set) var cursorVisible: Bool = true

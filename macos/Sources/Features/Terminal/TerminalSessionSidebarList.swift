@@ -9,7 +9,7 @@ struct TerminalSessionSidebar: View {
     @Binding private var sessionFontSize: Double
     @Binding private var sessionRowHeight: Double
     private let refreshGeneration: UInt
-    @State private var searchRevision: UInt = 0
+    @StateObject private var search = TerminalSessionSidebarSearch()
     @State private var isFontSizePopoverPresented = false
     @FocusState private var isSearchFocused: Bool
 
@@ -44,18 +44,24 @@ struct TerminalSessionSidebar: View {
 
     var body: some View {
         let sessions = sessionControllers
-        let visibleSessions = filteredSessions(sessions)
+        let query = workspace.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sources = SearchSources(sessions: query.isEmpty ? [] : sessions)
+        let visibleSessions = query.isEmpty ? sessions : sessions.filter { session in
+            search.matches(ObjectIdentifier(session), query: query, label: session.sidebarLabel)
+        }
 
         VStack(spacing: 0) {
-            header(visibleSessions: visibleSessions)
+            header(visibleSessions: visibleSessions, query: query)
 
             if visibleSessions.isEmpty {
                 emptySearchResult
             } else {
-                sessionList(visibleSessions, all: sessions)
+                sessionList(visibleSessions, all: sessions, searchQuery: query)
             }
         }
-        .onReceive(searchUpdates(sessions)) { searchRevision &+= 1 }
+        .onAppear { observeSearch(sources) }
+        .onChange(of: sources) { observeSearch($0) }
+        .onDisappear { search.stopObserving() }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FlashTheme.sidebar)
         .foregroundStyle(FlashTheme.text)
@@ -75,8 +81,7 @@ struct TerminalSessionSidebar: View {
         let rowHeight: Double
     }
 
-    private func sessionList(_ visible: [TerminalController], all: [TerminalController]) -> some View {
-        let searchQuery = query
+    private func sessionList(_ visible: [TerminalController], all: [TerminalController], searchQuery: String) -> some View {
         let index = visible.firstIndex(where: controller.isSessionSelectedFromSidebar) ?? 0
         let target = RevealTarget(id: visible[index].sessionID, index: index, rowHeight: effectiveSessionRowHeight)
         return ScrollViewReader { proxy in
@@ -109,7 +114,7 @@ struct TerminalSessionSidebar: View {
         }
     }
 
-    private func header(visibleSessions: [TerminalController]) -> some View {
+    private func header(visibleSessions: [TerminalController], query: String) -> some View {
         HStack(spacing: 4) {
             searchField
                 .onSubmit {
@@ -287,46 +292,36 @@ struct TerminalSessionSidebar: View {
         .accessibilityIdentifier("terminal-session-sidebar.empty")
     }
 
-    private var query: String {
-        workspace.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func returnFocusToTerminal() {
         isSearchFocused = false
         controller.restoreTerminalFocusAfterSidebarRename()
     }
 
-    private func filteredSessions(_ sessions: [TerminalController]) -> [TerminalController] {
-        let query = query
-        guard !query.isEmpty else { return sessions }
+    private struct SearchSources: Equatable {
+        let sessions: [TerminalController]
 
-        _ = searchRevision
-        return sessions.filter { $0.sidebarLabel.matches(query) }
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.sessions.elementsEqual(rhs.sessions, by: { $0 === $1 })
+        }
     }
 
-    /// Filtered-out sessions have no mounted row to observe changes. Watch
-    /// just their searchable properties, and only during a search.
-    private func searchUpdates(_ sessions: [TerminalController]) -> AnyPublisher<Void, Never> {
-        let query = query
-        guard !query.isEmpty else { return Empty().eraseToAnyPublisher() }
-        return Publishers.MergeMany(sessions.map { session in
-            let metadata = session.sessionMetadata
-            return Publishers.CombineLatest4(
-                session.$titleOverride, metadata.$workingDirectory, metadata.$lastInstruction, metadata.$tool
-            )
-            .map { name, directory, instruction, tool in
-                TerminalSessionSidebarLabel(
-                    name: name, tool: tool, instruction: instruction, directory: directory
-                ).matches(query)
+    /// Filtered-out rows aren't mounted. Subscribe to searchable fields once
+    /// per controller while filtering, even as the query changes.
+    private func observeSearch(_ sources: SearchSources) {
+        search.retainSources(sources.sessions.map(ObjectIdentifier.init))
+        for session in sources.sessions {
+            search.observe(ObjectIdentifier(session)) {
+                let metadata = session.sessionMetadata
+                return Publishers.CombineLatest4(
+                    session.$titleOverride, metadata.$workingDirectory, metadata.$lastInstruction, metadata.$tool
+                )
+                .map { name, directory, instruction, tool in
+                    TerminalSessionSidebarLabel(
+                        name: name, tool: tool, instruction: instruction, directory: directory
+                    )
+                }
             }
-            // Only membership changes need to rebuild the entire list. The
-            // visible rows already observe their own metadata directly.
-            .removeDuplicates()
-            .dropFirst()
-            .map { _ in () }
-        })
-        .receive(on: DispatchQueue.main)
-        .eraseToAnyPublisher()
+        }
     }
 }
 

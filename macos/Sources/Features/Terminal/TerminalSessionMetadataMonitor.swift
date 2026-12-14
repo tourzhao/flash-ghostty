@@ -663,7 +663,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         let ticket = TerminalSessionVisibleContentsReadTicket(requestID: request.id)
         claudeReadTicket = ticket
 
-        Self.visibleContentsQueue.async {
+        Self.visibleContentsQueue.async { [weak self] in
             // Coalesced requests never enqueue a job. Generation invalidation
             // cancels queued jobs before this last pre-lock check. Cancellation
             // can still race immediately after the check; the main-actor
@@ -851,7 +851,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         let ticket = TerminalSessionVisibleContentsReadTicket(requestID: request.id)
         codexReadTicket = ticket
 
-        Self.visibleContentsQueue.async {
+        Self.visibleContentsQueue.async { [weak self] in
             let analysis: TerminalSessionVisibleContentsAnalysis?
             if ticket.isCancelled {
                 analysis = nil

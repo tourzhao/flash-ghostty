@@ -1,8 +1,37 @@
+import Combine
+import Foundation
 @testable import Ghostty
 import GhosttyKit
 import Testing
 
 struct SurfaceViewAppKitTests {
+    @MainActor
+    @Test func pointerSamplesOnlyNotifyInterestedOverlays() {
+        let view = Ghostty.OSSurfaceView(id: nil, frame: .zero)
+        var invalidations = 0
+        var positions: [CGPoint?] = []
+        let observer = view.objectWillChange.sink { invalidations += 1 }
+        let overlay = view.mouseLocationPublisher.sink { positions.append($0) }
+        defer {
+            observer.cancel()
+            overlay.cancel()
+        }
+        let point = CGPoint(x: 8, y: 10)
+        view.mouseLocationInSurface = point
+        view.mouseLocationInSurface = point
+
+        // Recreated overlays start with the last position, including nil on exit.
+        var replay: [CGPoint?] = []
+        let second = view.mouseLocationPublisher.sink { replay.append($0) }
+        defer { second.cancel() }
+        view.mouseLocationInSurface = nil
+        #expect(positions == [nil, point, nil])
+        #expect(replay == [point, nil])
+        #expect(invalidations == 0)
+        view.hoverUrl = "https://example.com"
+        #expect(invalidations == 1)
+    }
+
     @Test func sessionMetadataSelectionIsPinnedToTheActiveScreen() {
         let selection = Ghostty.SurfaceView.sessionMetadataTextSelection
 

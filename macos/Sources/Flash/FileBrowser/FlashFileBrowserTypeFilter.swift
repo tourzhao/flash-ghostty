@@ -161,8 +161,8 @@ enum FlashFileBrowserTypeFilter {
             item,
             normalizedQuery: normalizedQuery,
             selectedTypes: selectedTypes,
-            revealing: revealedItemID,
-            fileType: { fileType(for: item) }
+            resolvedFileType: selectedTypes.isEmpty ? nil : fileType(for: item),
+            revealing: revealedItemID
         )
     }
 
@@ -176,39 +176,20 @@ enum FlashFileBrowserTypeFilter {
         resolvedFileType: FlashFileBrowserFileType?,
         revealing revealedItemID: FlashFileBrowserItem.ID? = nil
     ) -> Bool {
-        isVisible(
-            item,
-            normalizedQuery: normalizedQuery,
-            selectedTypes: selectedTypes,
-            revealing: revealedItemID,
-            fileType: { resolvedFileType }
-        )
-    }
-
-    private static func isVisible(
-        _ item: FlashFileBrowserItem,
-        normalizedQuery: String,
-        selectedTypes: Set<FlashFileBrowserFileType>,
-        revealing revealedItemID: FlashFileBrowserItem.ID?,
-        fileType: () -> FlashFileBrowserFileType?
-    ) -> Bool {
         // A direct reveal is a temporary presentation override. The persistent
         // type selection and search text resume when the reveal is dismissed.
         if item.id == revealedItemID { return true }
 
-        let matchesDisplayName = normalizedQuery.isEmpty ||
-            item.displayName.localizedCaseInsensitiveContains(normalizedQuery)
-        let matchesName = matchesDisplayName ||
-            (item.name != item.displayName &&
-                item.name.localizedCaseInsensitiveContains(normalizedQuery))
-        guard matchesName else { return false }
-
-        guard !selectedTypes.isEmpty, !item.isNavigableFolder else {
-            return true
+        // Reject rows using the prepared type before invoking localized
+        // text search. Directories must still match the name query.
+        if !selectedTypes.isEmpty, !item.isNavigableFolder {
+            guard let resolvedFileType, selectedTypes.contains(resolvedFileType) else { return false }
         }
 
-        guard let type = fileType() else { return false }
-        return selectedTypes.contains(type)
+        return normalizedQuery.isEmpty ||
+            item.displayName.localizedCaseInsensitiveContains(normalizedQuery) ||
+            (item.name != item.displayName &&
+                item.name.localizedCaseInsensitiveContains(normalizedQuery))
     }
 
     static func normalizedQuery(_ query: String) -> String {

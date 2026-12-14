@@ -46,6 +46,49 @@ struct FlashFileBrowserSnapshotReconcilerTests {
     }
 
     @Test
+    func hiddenTargetChecksLiteralNameAndFullPath() {
+        let parent = URL(fileURLWithPath: "/tmp/Project", isDirectory: true)
+        let name = ".报告 #1%.swift"
+        let targetURL = parent.appendingPathComponent(name)
+        let target = FlashFileBrowserItem(
+            url: targetURL, identity: .init(device: 1, inode: 1),
+            name: name, displayName: "Localized Report", isDirectory: false,
+            isPackage: false, isSymbolicLink: true, isHidden: true, modificationDate: nil
+        )
+        let unrelated = FlashFileBrowserItem(
+            url: parent.appendingPathComponent("other").appendingPathComponent(name),
+            identity: .init(device: 1, inode: 2), name: name, isDirectory: false,
+            isPackage: false, isSymbolicLink: false, isHidden: true, modificationDate: nil
+        )
+        let result = FlashFileBrowserSnapshotReconciler.reconcile(
+            loadedItems: [unrelated, target], currentItems: [],
+            showingHiddenFiles: false, transientTarget: targetURL
+        )
+        #expect(result.presentedItems == [target])
+        #expect(result.containsTransientTarget)
+
+        let missing = FlashFileBrowserSnapshotReconciler.reconcile(
+            loadedItems: [unrelated], currentItems: [target],
+            showingHiddenFiles: false, transientTarget: targetURL
+        )
+        #expect(missing.presentedItems.isEmpty)
+        #expect(!missing.containsTransientTarget)
+    }
+
+    @Test
+    func visibleTargetRemainsPresentAcrossHiddenFilePreferences() {
+        let visible = makeItem("unhidden", inode: 1)
+        for showingHiddenFiles in [false, true] {
+            let result = FlashFileBrowserSnapshotReconciler.reconcile(
+                loadedItems: [visible], currentItems: [visible],
+                showingHiddenFiles: showingHiddenFiles, transientTarget: visible.url
+            )
+            #expect(result.containsTransientTarget)
+            #expect(!result.shouldPublish)
+        }
+    }
+
+    @Test
     func identityChangeAtTheSamePathPublishes() async {
         let current = makeItem("stable.swift", inode: 1)
         let replacement = makeItem("stable.swift", inode: 2)

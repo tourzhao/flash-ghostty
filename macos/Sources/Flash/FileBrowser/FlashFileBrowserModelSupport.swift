@@ -64,34 +64,33 @@ enum FlashFileBrowserSnapshotReconciler {
         showingHiddenFiles: Bool,
         transientTarget: URL?
     ) -> FlashFileBrowserSnapshotReconciliation {
-        let targetPath = transientTarget.map {
-            FlashFileBrowserPathPolicy.standardized($0).path
-        }
         let presentedItems: [FlashFileBrowserItem]
-
-        if showingHiddenFiles || targetPath == nil {
-            presentedItems = loadedItems
-        } else {
-            presentedItems = loadedItems.filter { item in
-                !item.isHidden || normalizedPath(of: item) == targetPath
+        var containsTarget = false
+        if let transientTarget {
+            let target = FlashFileBrowserPathPolicy.RevealTarget(transientTarget)
+            if showingHiddenFiles {
+                presentedItems = loadedItems
+                containsTarget = loadedItems.contains(where: target.matches)
+            } else {
+                // The target may have become visible since the last scan.
+                // Track its presence while excluding unrelated hidden rows.
+                presentedItems = loadedItems.filter { item in
+                    if target.matches(item) {
+                        containsTarget = true
+                        return true
+                    }
+                    return !item.isHidden
+                }
             }
+        } else {
+            presentedItems = loadedItems
         }
 
         return .init(
             presentedItems: presentedItems,
             shouldPublish: currentItems != presentedItems,
-            containsTransientTarget: targetPath.map { targetPath in
-                presentedItems.contains {
-                    normalizedPath(of: $0) == targetPath
-                }
-            } ?? false
+            containsTransientTarget: containsTarget
         )
-    }
-
-    private static func normalizedPath(
-        of item: FlashFileBrowserItem
-    ) -> String {
-        FlashFileBrowserPathPolicy.standardized(item.url).path
     }
 }
 

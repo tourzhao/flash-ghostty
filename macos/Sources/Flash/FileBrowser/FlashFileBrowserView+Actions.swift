@@ -75,10 +75,11 @@ extension FlashFileBrowserSidebar {
             )
             guard !Task.isCancelled,
                   sessionState.revealRequest?.id == request.id else { return }
-            if let presentation = FlashFileBrowserRevealPresentation.resolve(
+            if let projectedSnapshot,
+               let presentation = FlashFileBrowserRevealPresentation.resolve(
                 requestID: request.id,
                 target: target,
-                in: projectedSnapshot?.items ?? []
+                in: projectedSnapshot
             ) {
                 selectedItemIDs = presentation.selectedItemIDs
                 revealPresentation = presentation

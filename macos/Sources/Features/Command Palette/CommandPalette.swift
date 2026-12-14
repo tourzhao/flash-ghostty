@@ -23,6 +23,11 @@ struct CommandOption: Identifiable, Hashable {
     let emphasis: Bool
     /// Sort key for stable ordering when titles are equal.
     let sortKey: ObjectIdentifier?
+    /// Options stay immutable while the user types. Index each field once
+    /// so scoring a miss doesn't split its entire contents on every key.
+    fileprivate let titleInitials: [String]
+    fileprivate let subtitleInitials: [String]
+    fileprivate let descriptionInitials: [String]
     /// The action to perform when this option is selected.
     let action: () -> Void
 
@@ -49,6 +54,9 @@ struct CommandOption: Identifiable, Hashable {
         self.badge = badge
         self.emphasis = emphasis
         self.sortKey = sortKey
+        self.titleInitials = title.paletteInitials
+        self.subtitleInitials = subtitle?.paletteInitials ?? []
+        self.descriptionInitials = description?.paletteInitials ?? []
         self.action = action
     }
 
@@ -436,32 +444,38 @@ private struct CommandRow: View {
 }
 
 extension String {
-    /// Returns the character indices that match `query`, trying a substring match first,
-    /// then falling back to initials matching (first letter of each word).
-    /// - Returns: `nil` if neither matches.
+    fileprivate var paletteInitials: [String] {
+        split(whereSeparator: \.isWhitespace).compactMap { $0.first?.lowercased() }
+    }
+
+    /// Only visible rows need character indices. Match the same sequence of
+    /// lowercased word initials as scoring, with substrings taking precedence.
     func matchedIndices(for query: String) -> [String.Index]? {
         guard !query.isEmpty else { return nil }
-
-        // Prefer substring match.
-        if let range = self.range(of: query, options: .caseInsensitive) {
+        if let range = range(of: query, options: .caseInsensitive) {
             return Array(self[range].indices)
         }
 
-        // Fall back to initials match.
-        let words = self.split(whereSeparator: \.isWhitespace)
-        var queryIndex = query.startIndex
+        let words = split(whereSeparator: \.isWhitespace)
         var matched: [String.Index] = []
-
-        for word in words {
-            guard queryIndex < query.endIndex else { break }
-
-            if word.first?.lowercased() == query[queryIndex].lowercased() {
-                matched.append(word.startIndex)
-                queryIndex = query.index(after: queryIndex)
-            }
+        let found = query.matchesInitials(words.lazy.compactMap { $0.first?.lowercased() }) { index in
+            matched.append(words[index].startIndex)
         }
+        return found ? matched : nil
+    }
 
-        return queryIndex == query.endIndex ? matched : nil
+    fileprivate func matchesInitials(
+        _ initials: some Sequence<String>,
+        onMatch: ((Int) -> Void)? = nil
+    ) -> Bool {
+        guard !isEmpty else { return false }
+        var index = startIndex
+        for (offset, initial) in initials.enumerated() where initial == self[index].lowercased() {
+            onMatch?(offset)
+            formIndex(after: &index)
+            if index == endIndex { return true }
+        }
+        return false
     }
 }
 
@@ -472,7 +486,8 @@ extension Collection where Element == CommandOption {
     /// maintaining original order: a closer leading color match always wins,
     /// then a title match beats a subtitle match beats a description match.
     func filteredAndSorted(query: String) -> [Element] {
-        compactMap { CommandOptionMatch(option: $0, query: query) }
+        var matcher = PaletteMatcher(query: query)
+        return compactMap { matcher.match($0) }
             .sorted {
                 ($0.colorScore, $0.textScore) > ($1.colorScore, $1.textScore)
             }
@@ -481,7 +496,7 @@ extension Collection where Element == CommandOption {
 }
 
 /// A scored match of a command option against a palette query.
-struct CommandOptionMatch {
+private struct CommandOptionMatch {
     let option: CommandOption
     /// How closely the option's leading color matches a color name in the
     /// query, from 0 (no match) to 1 (exact).
@@ -489,15 +504,26 @@ struct CommandOptionMatch {
     /// Which text field matched, ranked: title (3), subtitle (2),
     /// description (1), none (0).
     let textScore: Int
+}
 
-    /// Returns nil if the option doesn't match the query at all.
-    init?(option: CommandOption, query: String) {
-        let colorScore = Self.colorMatchScore(for: option.leadingColor, query: query)
-        let textScore: Int = if option.title.matchedIndices(for: query) != nil {
+/// Prepare the shared query once per search. System color names can change
+/// between presentations and are deliberately not cached across searches.
+private struct PaletteMatcher {
+    let query: String
+    lazy var colors: [NSColor] = {
+        let lowercased = query.lowercased()
+        return NSColor.colorNames.compactMap { name in
+            lowercased.contains(name) ? NSColor(named: name) : nil
+        }
+    }()
+
+    mutating func match(_ option: CommandOption) -> CommandOptionMatch? {
+        let colorScore = colorMatchScore(for: option.leadingColor)
+        let textScore: Int = if matches(option.title, initials: option.titleInitials) {
             3
-        } else if option.subtitle?.matchedIndices(for: query) != nil {
+        } else if matches(option.subtitle, initials: option.subtitleInitials) {
             2
-        } else if option.description?.matchedIndices(for: query) != nil ||
+        } else if matches(option.description, initials: option.descriptionInitials) ||
                     option.symbols?.joined().localizedCaseInsensitiveContains(query) == true {
             1
         } else {
@@ -505,24 +531,20 @@ struct CommandOptionMatch {
         }
 
         guard colorScore > 0 || textScore > 0 else { return nil }
-        self.option = option
-        self.colorScore = colorScore
-        self.textScore = textScore
+        return CommandOptionMatch(option: option, colorScore: colorScore, textScore: textScore)
     }
 
-    /// Returns a score (0.0 to 1.0) indicating how well a color matches a search query color name.
-    /// Returns 0 if no color name in the query matches, or if the color is nil.
-    static func colorMatchScore(for color: Color?, query: String) -> Double {
-        guard let color = color else { return 0 }
+    private func matches(_ text: String?, initials: [String]) -> Bool {
+        guard let text else { return false }
+        return text.range(of: query, options: .caseInsensitive) != nil || query.matchesInitials(initials)
+    }
 
-        let queryLower = query.lowercased()
+    private mutating func colorMatchScore(for color: Color?) -> Double {
+        guard let color, !colors.isEmpty else { return 0 }
         let nsColor = NSColor(color)
 
         var bestScore: Double = 0
-        for name in NSColor.colorNames {
-            guard queryLower.contains(name),
-                  let systemColor = NSColor(named: name) else { continue }
-
+        for systemColor in colors {
             let distance = nsColor.distance(to: systemColor)
             // Max distance in weighted RGB space is ~3.0, so normalize and invert
             // Use a threshold to determine "close enough" matches
