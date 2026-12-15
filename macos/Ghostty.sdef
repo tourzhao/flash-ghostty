@@ -10,7 +10,7 @@
         <cocoa key="isActive"/>
       </property>
       <property name="front window" code="GFWn" type="window" access="r" description="The frontmost Ghostty window.">
-        <cocoa key="frontWindow"/>
+        <cocoa key="scriptFrontWindow"/>
       </property>
       <property name="version" code="vers" type="text" access="r" description="The version number of the application."/>
       <responds-to command="perform action">

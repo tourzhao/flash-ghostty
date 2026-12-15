@@ -61,8 +61,10 @@ extension NSApplication {
     ///
     /// `scriptWindows` is already ordered front-to-back, so the first item is
     /// the frontmost logical Ghostty window.
-    @objc(frontWindow)
-    var frontWindow: ScriptWindow? {
+    /// AppKit already resolves the key "frontWindow" to a native NSWindow.
+    /// Use a distinct selector so scripting gets the logical tab group.
+    @objc(scriptFrontWindow)
+    var scriptFrontWindow: ScriptWindow? {
         guard isAppleScriptEnabled else { return nil }
         return scriptWindows.first
     }
