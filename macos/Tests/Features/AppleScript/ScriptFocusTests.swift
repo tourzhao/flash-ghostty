@@ -18,8 +18,11 @@ final class ScriptFocusTests: XCTestCase {
         config.command = "/bin/cat"
         config.workingDirectory = "/private/tmp"
 
-        let first = TerminalController.newWindow(app, withBaseConfig: config)
-        defer { first.window?.close() }
+        // An active XCTest host may already have opened its startup window.
+        // Reuse it so unexpected extra windows still fail the exact counts.
+        let initial = TerminalController.all.first
+        let first = initial ?? TerminalController.newWindow(app, withBaseConfig: config)
+        defer { if initial == nil { first.window?.close() } }
         try await waitUntil { first.window?.isVisible == true }
         let selected = try XCTUnwrap(TerminalController.newTab(app, from: first.window, withBaseConfig: config))
         defer { selected.window?.close() }

@@ -31,7 +31,8 @@ jobs:
     # A capacity failure happens before the first step. Re-running the same
     # commit can use the other macOS 26 pool without changing the test plan.
     runs-on: ${{ github.run_attempt == '2' && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 120
+    # A cold Intel build can use two hours before the first macOS test.
+    timeout-minutes: ${{ github.run_attempt == '2' && 270 || 120 }}
     env:
       ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/local
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/global
@@ -108,6 +109,9 @@ jobs:
 
       - name: Install Zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # The universal build and both test graphs use about 3.2 GiB.
+          cache-size-limit: 4096
 
       - name: Select and verify Xcode
         run: |
@@ -219,32 +223,36 @@ jobs:
             --include-ui-tests \
             --action build-for-testing
           mkdir -p macos/build/UITestResults
-          # Run in the isolated app so Cocoa scripting needs no external consent.
-          macos/build.nu \
-            --configuration Debug \
-            --locked-packages \
-            --include-ui-tests \
-            --only-testing GhosttyTests/ScriptFocusTests \
-            --result-bundle-path macos/build/UITestResults/ScriptFocusTests.xcresult \
-            --action test-without-building
-          xcrun xcresulttool get test-results summary \
-            --path macos/build/UITestResults/ScriptFocusTests.xcresult \
-            | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["passedTests"] < 1)'
+          # Run each suite in isolation and collect all failures before failing
+          # the job. The scripting test runs in the app host to avoid consent UI.
+          failed=()
           for suite in \
-            GhosttySessionSidebarUITests \
-            GhosttyFileBrowserUITests \
-            GhosttyClipboardUITests \
-            GhosttySurfaceNavigationUITests \
-            GhosttyWindowLifecycleUITests \
-            GhosttySessionRestorationUITests; do
-            macos/build.nu \
+            GhosttyTests/ScriptFocusTests \
+            GhosttyUITests/GhosttySessionSidebarUITests \
+            GhosttyUITests/GhosttyFileBrowserUITests \
+            GhosttyUITests/GhosttyClipboardUITests \
+            GhosttyUITests/GhosttySurfaceNavigationUITests \
+            GhosttyUITests/GhosttyWindowLifecycleUITests \
+            GhosttyUITests/GhosttySessionRestorationUITests; do
+            result="macos/build/UITestResults/${suite##*/}.xcresult"
+            if ! macos/build.nu \
               --configuration Debug \
               --locked-packages \
               --include-ui-tests \
-              --only-testing "GhosttyUITests/$suite" \
-              --result-bundle-path "macos/build/UITestResults/$suite.xcresult" \
-              --action test-without-building
+              --only-testing "$suite" \
+              --result-bundle-path "$result" \
+              --action test-without-building; then
+              failed+=("$suite")
+            elif ! xcrun xcresulttool get test-results summary --path "$result" \
+              | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["passedTests"] < 1)'; then
+              echo "::error::No passing tests recorded for $suite"
+              failed+=("$suite")
+            fi
           done
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed UI suites: ${failed[*]}"
+            exit 1
+          fi
 
       - name: Upload critical FLASH UI test diagnostics
         if: failure() && steps.macos_ui.outcome == 'failure'
