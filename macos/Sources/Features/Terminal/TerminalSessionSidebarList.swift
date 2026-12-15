@@ -464,6 +464,8 @@ private struct TerminalSessionAppearancePopover: View {
         .background(FlashTheme.surface)
         .foregroundStyle(FlashTheme.text)
         .tint(FlashTheme.accent)
+        // Keep the popover identifier from replacing its controls' identifiers.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("terminal-session-sidebar.font-size.popover")
         .onDisappear {
             let value = effectiveValue
