@@ -391,10 +391,7 @@ checks real windows, native tabs, and the public scripting dictionary without
 requiring cross-process Automation consent. Local UI tests retain the external
 AppleScript check and may prompt for permission. Neither path approves prompts.
 
-If GitHub cannot assign an Apple silicon runner, rerun the branch validation
-once. The second attempt uses an Intel macOS 26 runner with the same checks.
-
-It also builds a universal Release-configuration app for `arm64` and `x86_64`
+CI also builds a universal Release-configuration app for `arm64` and `x86_64`
 and verifies the FLASH-Ghostty bundle identity. Developer ID signing and
 notarization are intentionally outside normal branch validation. CI currently
 pins Xcode 26.6, Nushell 0.115.1, and SwiftLint 0.65.1 in addition to the Zig
