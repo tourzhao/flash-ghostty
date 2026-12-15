@@ -167,7 +167,14 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
         app.buttons["terminal-session-sidebar.font-size"].click()
         let slider = app.sliders["terminal-session-sidebar.row-height.slider"]
         XCTAssertTrue(slider.waitForExistence(timeout: 5))
-        slider.adjust(toNormalizedSliderPosition: 1)
+        // XCUITest can stop a stepped slider short of the last tick (192 pt
+        // for a requested 200 pt). Drag from the minimum thumb to the edge.
+        let thumb = slider.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: slider.frame.height / 2, dy: 0))
+        let end = slider.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+        thumb.click(forDuration: 0.2, thenDragTo: end)
+        let value = element(withIdentifier: "terminal-session-sidebar.row-height.value", in: app)
+        XCTAssertEqual(value.value as? String, "200 points")
         app.buttons["terminal-session-sidebar.font-size.done"].click()
         XCTAssertTrue(waitForSessionCardHeight(200, count: 1, in: app))
 
