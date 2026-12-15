@@ -28,21 +28,22 @@ concurrency:
 jobs:
   macos:
     if: github.repository == 'tourzhao/flash-ghostty'
-    runs-on: macos-26
+    # A capacity failure happens before the first step. Re-running the same
+    # commit can use the other macOS 26 pool without changing the test plan.
+    runs-on: ${{ github.run_attempt == '2' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 120
     env:
       ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/local
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/global
       XCODE_XCCONFIG_FILE: ${{ github.workspace }}/macos/Configurations/FlashGhostty.Release.xcconfig
       FLASH_NUSHELL_VERSION: 0.115.1
-      FLASH_NUSHELL_SHA256: 2e6ed1eb043869ff05b5f2448a8c443e4d3a93557ba4303b21008a0523c96734
       FLASH_SWIFTLINT_VERSION: 0.65.1
       FLASH_SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
       FLASH_XCODE_VERSION: 26.6
       FLASH_XCODE_BUILD: 17F113
       FLASH_MACOS_MINIMUM_VERSION: "13.0"
       FLASH_GHOSTTY_UI_TEST_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-      FLASH_GHOSTTY_CI_AUTOMATION_CONSENT: "true"
+      FLASH_GHOSTTY_HOSTED_SCRIPT_FOCUS: "true"
     steps:
       - name: Checkout branch without credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,6 +132,18 @@ jobs:
 
       - name: Install pinned macOS build tools
         run: |
+          case "$RUNNER_ARCH" in
+            ARM64)
+              nu_arch=aarch64
+              nu_sha256=2e6ed1eb043869ff05b5f2448a8c443e4d3a93557ba4303b21008a0523c96734
+              ;;
+            X64)
+              nu_arch=x86_64
+              nu_sha256=0292f4b92af29cfe5d9c4b2ec06eeb325b705d1d6c19536a8bec2b75859b3485
+              ;;
+            *) echo "Unsupported runner architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          nu_dist="nu-$FLASH_NUSHELL_VERSION-$nu_arch-apple-darwin"
           tools_directory="$RUNNER_TEMP/flash-pinned-tools"
           nu_archive="$RUNNER_TEMP/nu-$FLASH_NUSHELL_VERSION.tar.gz"
           swiftlint_archive="$RUNNER_TEMP/swiftlint-$FLASH_SWIFTLINT_VERSION.zip"
@@ -142,14 +155,14 @@ jobs:
             --retry 3 \
             --show-error \
             --output "$nu_archive" \
-            "https://github.com/nushell/nushell/releases/download/$FLASH_NUSHELL_VERSION/nu-$FLASH_NUSHELL_VERSION-aarch64-apple-darwin.tar.gz"
-          printf '%s  %s\n' "$FLASH_NUSHELL_SHA256" "$nu_archive" \
+            "https://github.com/nushell/nushell/releases/download/$FLASH_NUSHELL_VERSION/$nu_dist.tar.gz"
+          printf '%s  %s\n' "$nu_sha256" "$nu_archive" \
             | shasum -a 256 --check
           tar \
             -xzf "$nu_archive" \
             -C "$tools_directory" \
             --strip-components=1 \
-            "nu-$FLASH_NUSHELL_VERSION-aarch64-apple-darwin/nu"
+            "$nu_dist/nu"
 
           curl \
             --fail \
@@ -206,6 +219,17 @@ jobs:
             --include-ui-tests \
             --action build-for-testing
           mkdir -p macos/build/UITestResults
+          # Run in the isolated app so Cocoa scripting needs no external consent.
+          macos/build.nu \
+            --configuration Debug \
+            --locked-packages \
+            --include-ui-tests \
+            --only-testing GhosttyTests/ScriptFocusTests \
+            --result-bundle-path macos/build/UITestResults/ScriptFocusTests.xcresult \
+            --action test-without-building
+          xcrun xcresulttool get test-results summary \
+            --path macos/build/UITestResults/ScriptFocusTests.xcresult \
+            | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["passedTests"] < 1)'
           for suite in \
             GhosttySessionSidebarUITests \
             GhosttyFileBrowserUITests \

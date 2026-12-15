@@ -80,10 +80,10 @@ def main [
         }
     }
     let ui_test_bundle_identifier = $"com.flashghostty.app.debug.ui-tests.run-($ui_test_run_id)"
-    # This explicit workflow opt-in permits only the isolated host's Automation
-    # prompt. GITHUB_ACTIONS alone also occurs in local builds and is insufficient.
-    let ui_test_swift_flags = if ($env.FLASH_GHOSTTY_CI_AUTOMATION_CONSENT? | default "") == "true" {
-        "-DGHOSTTY_RUN_UI_TESTS -DGHOSTTY_CI_AUTOMATION_CONSENT"
+    # Hosted runners cannot answer the cross-process Automation prompt.
+    # Build the in-app AppleScript test in its place for unattended UI runs.
+    let ui_test_swift_flags = if ($env.FLASH_GHOSTTY_HOSTED_SCRIPT_FOCUS? | default "") == "true" {
+        "-DGHOSTTY_RUN_UI_TESTS -DGHOSTTY_HOSTED_SCRIPT_FOCUS"
     } else {
         "-DGHOSTTY_RUN_UI_TESTS"
     }

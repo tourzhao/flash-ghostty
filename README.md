@@ -386,9 +386,13 @@ tests, and six critical end-to-end UI suites:
 - window lifecycle; and
 - session restoration.
 
-CI explicitly enables approval of the isolated UI-test runner's Automation
-prompt for its own test app before the AppleScript focus regression test.
-Local builds do not automatically approve Automation prompts.
+CI runs the AppleScript focus regression inside the isolated test app. It
+checks real windows, native tabs, and the public scripting dictionary without
+requiring cross-process Automation consent. Local UI tests retain the external
+AppleScript check and may prompt for permission. Neither path approves prompts.
+
+If GitHub cannot assign an Apple silicon runner, rerun the branch validation
+once. The second attempt uses an Intel macOS 26 runner with the same checks.
 
 It also builds a universal Release-configuration app for `arm64` and `x86_64`
 and verifies the FLASH-Ghostty bundle identity. Developer ID signing and

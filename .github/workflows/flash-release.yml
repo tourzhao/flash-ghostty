@@ -268,7 +268,7 @@ jobs:
       # Reuse the isolated UI-test host and runner built once for all six
       # suites. Local split build/test invocations also require a shared run ID.
       FLASH_GHOSTTY_UI_TEST_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-      FLASH_GHOSTTY_CI_AUTOMATION_CONSENT: "true"
+      FLASH_GHOSTTY_HOSTED_SCRIPT_FOCUS: "true"
     steps:
       - name: Checkout fork
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -381,6 +381,17 @@ jobs:
             --include-ui-tests \
             --action build-for-testing
           mkdir -p macos/build/UITestResults
+          # Run in the isolated app so Cocoa scripting needs no external consent.
+          macos/build.nu \
+            --configuration Debug \
+            --locked-packages \
+            --include-ui-tests \
+            --only-testing GhosttyTests/ScriptFocusTests \
+            --result-bundle-path macos/build/UITestResults/ScriptFocusTests.xcresult \
+            --action test-without-building
+          xcrun xcresulttool get test-results summary \
+            --path macos/build/UITestResults/ScriptFocusTests.xcresult \
+            | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["passedTests"] < 1)'
           for suite in \
             GhosttySessionSidebarUITests \
             GhosttyFileBrowserUITests \
