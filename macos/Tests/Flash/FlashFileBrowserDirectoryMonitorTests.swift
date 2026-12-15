@@ -25,7 +25,7 @@ struct FlashFileBrowserDirectoryMonitorTests {
         }
 
         var callbacks: [URL] = []
-        #expect(monitor.watch(root) { callbacks.append($0) })
+        try #require(monitor.watch(root) { callbacks.append($0) })
         #expect(monitor.watchedDirectory == normalized(root))
         await allowSourceRegistration()
 
@@ -33,7 +33,7 @@ struct FlashFileBrowserDirectoryMonitorTests {
             to: root.appendingPathComponent("created.txt")
         )
 
-        #expect(await waitUntil { !callbacks.isEmpty })
+        try #require(await waitUntil { !callbacks.isEmpty })
         #expect(callbacks.allSatisfy { $0 == normalized(root) })
     }
 
@@ -449,8 +449,12 @@ private extension FlashFileBrowserDirectoryMonitorTests {
         try? await Task.sleep(nanoseconds: nanoseconds)
     }
 
+    // Live FSEvents must reach the main actor twice, first to start the
+    // debounce and again to deliver the callback. Other suites can occupy
+    // that actor for several seconds on hosted runners. Return as soon as
+    // the condition holds and keep the injected-event deadlines separate.
     func waitUntil(
-        timeoutNanoseconds: UInt64 = 2_000_000_000,
+        timeoutNanoseconds: UInt64 = 10_000_000_000,
         condition: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = DispatchTime.now().uptimeNanoseconds &+ timeoutNanoseconds

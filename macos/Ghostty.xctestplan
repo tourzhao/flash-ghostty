@@ -17,7 +17,7 @@
     "environmentVariableEntries" : [
       {
         "key" : "GHOSTTY_CONFIG_PATH",
-        "value" : "\/tmp\/Ghostty\/testing_config.ghostty"
+        "value" : "$(PROJECT_DIR)\/Configurations\/FlashGhostty.Tests.ghostty"
       }
     ],
     "performanceAntipatternCheckerEnabled" : true,

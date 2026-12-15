@@ -1,0 +1,3 @@
+# Keep the XCTest host from launching a login shell on activation.
+# UI tests launch a separate app with their own per-test configurations.
+initial-window = false
