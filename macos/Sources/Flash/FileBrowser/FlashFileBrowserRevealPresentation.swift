@@ -30,14 +30,19 @@ struct FlashFileBrowserRevealPresentation: Equatable {
         )
     }
 
+    /// The directory can reorder after selection but before AppKit scrolls.
+    /// Resolve the row again by identity, even for the same request UUID.
     func validated(
         currentDirectory: URL?,
-        presentedItems: [FlashFileBrowserItem]
+        snapshot: FlashFileBrowserPresentationSnapshot
     ) -> Self? {
         guard let currentDirectory,
               FlashFileBrowserPathPolicy.standardized(currentDirectory).path == directoryPath,
-              presentedItems.indices.contains(rowIndex),
-              presentedItems[rowIndex].id == targetItemID else { return nil }
-        return self
+              let row = snapshot.rowByItemID[targetItemID],
+              snapshot.items.indices.contains(row),
+              snapshot.items[row].id == targetItemID else { return nil }
+        guard row != rowIndex else { return self }
+        return Self(requestID: requestID, directoryPath: directoryPath, targetItemID: targetItemID,
+                    selectedItemIDs: selectedItemIDs, rowIndex: row)
     }
 }

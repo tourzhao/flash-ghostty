@@ -25,7 +25,7 @@ struct FlashFileBrowserRevealPresentationTests {
         #expect(
             presentation.validated(
                 currentDirectory: target.url.deletingLastPathComponent(),
-                presentedItems: [last, target, first]
+                snapshot: snapshot([last, target, first])
             ) == presentation
         )
     }
@@ -45,7 +45,7 @@ struct FlashFileBrowserRevealPresentationTests {
     }
 
     @Test
-    func invalidatesStaleDirectoryOrRowOrdering() throws {
+    func rejectsDifferentDirectoriesAndReindexesTheSameFileAfterSort() throws {
         let target = makeItem("target.swift", inode: 1)
         let other = makeItem("other.swift", inode: 2)
         let presentation = try #require(
@@ -59,15 +59,16 @@ struct FlashFileBrowserRevealPresentationTests {
         #expect(
             presentation.validated(
                 currentDirectory: URL(fileURLWithPath: "/tmp/Other"),
-                presentedItems: [target, other]
+                snapshot: snapshot([target, other])
             ) == nil
         )
-        #expect(
-            presentation.validated(
-                currentDirectory: URL(fileURLWithPath: "/tmp"),
-                presentedItems: [other, target]
-            ) == nil
-        )
+        let directory = target.url.deletingLastPathComponent()
+        let moved = presentation.validated(currentDirectory: directory, snapshot: snapshot([other, target]))
+        #expect(moved?.rowIndex == 1)
+        #expect(moved?.requestID == presentation.requestID)
+        #expect(moved?.selectedItemIDs == [target.id])
+        let replacement = makeItem(target.name, inode: 3)
+        #expect(presentation.validated(currentDirectory: directory, snapshot: snapshot([replacement, other])) == nil)
     }
 
     @Test

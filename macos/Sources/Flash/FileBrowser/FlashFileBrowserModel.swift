@@ -396,6 +396,18 @@ final class FlashFileBrowserModel: ObservableObject {
         await reload()
     }
 
+    /// A file can be replaced between menu revalidation and the first listing.
+    /// Compare the listed entry itself, including for a symbolic link.
+    func reveal(_ request: FlashFileBrowserRevealRequest) async -> FlashFileBrowserItem? {
+        guard let item = await reveal(request.lexicalURL, refreshCurrentDirectory: false) else { return nil }
+        if let expected = request.expectedIdentity, item.identity.filesystemIdentity != expected {
+            dismissReveal()
+            present(FlashFileBrowserFileSystemError.itemIsNotCurrent)
+            return nil
+        }
+        return item
+    }
+
     /// Reveals a terminal-linked entry using Finder-style navigation: show its
     /// parent directory, refresh the listing, and return the current row that
     /// represents the lexical path. The target itself is never resolved so a

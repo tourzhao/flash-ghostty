@@ -11,34 +11,7 @@ extension FlashFileBrowserSidebar {
         HStack(spacing: 2) {
             directoryMenu
             Spacer(minLength: 2)
-
-            browserButton(
-                systemName: "doc.badge.plus",
-                help: "New File",
-                identifier: "terminal-file-sidebar.new-file"
-            ) {
-                newItem(.file)
-            }
-            .disabled(model.currentDirectory == nil || model.isPerformingOperation)
-
-            browserButton(
-                systemName: "folder.badge.plus",
-                help: "New Folder",
-                identifier: "terminal-file-sidebar.new-folder"
-            ) {
-                newItem(.folder)
-            }
-            .disabled(model.currentDirectory == nil || model.isPerformingOperation)
-
-            browserButton(
-                systemName: showingHiddenFiles ? "eye.fill" : "eye.slash",
-                help: showingHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files",
-                identifier: "terminal-file-sidebar.toggle-hidden",
-                isActive: showingHiddenFiles
-            ) {
-                showingHiddenFiles.toggle()
-            }
-            .disabled(model.currentDirectory == nil)
+            moreMenu
 
             browserButton(
                 systemName: "xmark",
@@ -49,6 +22,57 @@ extension FlashFileBrowserSidebar {
         }
         .padding(.horizontal, 8)
         .frame(height: FlashTheme.toolbarHeight)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            directoryCommands(inContextMenu: false)
+            Divider()
+            Toggle("Show Hidden Files", isOn: $showingHiddenFiles)
+                .disabled(model.currentDirectory == nil)
+                .accessibilityIdentifier("terminal-file-sidebar.toggle-hidden")
+            Toggle("Show Date and Kind Columns", isOn: $showingDetails)
+                .accessibilityIdentifier("terminal-file-sidebar.toggle-details")
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(FlashTheme.secondaryText)
+        .fixedSize()
+        .help("Create, paste, and change file display options")
+        .accessibilityLabel("More File Actions")
+        .accessibilityIdentifier("terminal-file-sidebar.more")
+    }
+
+    @ViewBuilder
+    func directoryCommands(inContextMenu: Bool) -> some View {
+        // The shell can switch directories while a menu is still on screen.
+        let revision = model.locationRevision
+        if let directory = model.currentDirectory {
+            let suffix = inContextMenu ? " in \(directory.lastPathComponent)…" : "…"
+            Button("New File\(suffix)") {
+                newItem(.file, at: revision)
+            }
+            .disabled(model.isPerformingOperation)
+            .accessibilityIdentifier("terminal-file-sidebar.new-file")
+
+            Button("New Folder\(suffix)") {
+                newItem(.folder, at: revision)
+            }
+            .disabled(model.isPerformingOperation)
+            .accessibilityIdentifier("terminal-file-sidebar.new-folder")
+        }
+
+        Button(inContextMenu ? "Paste" : pasteTitle) {
+            guard model.locationRevision == revision else { return }
+            pasteFiles()
+        }
+        .disabled(model.currentDirectory == nil || model.isPerformingOperation)
+        .accessibilityIdentifier("terminal-file-sidebar.paste")
     }
 
     private var directoryMenu: some View {
@@ -354,14 +378,15 @@ extension FlashFileBrowserSidebar {
         selectedItems: [FlashFileBrowserItem]
     ) -> some View {
         HStack(spacing: 6) {
-            Text(footerItemCount(
+            Text(creationNotice ?? footerItemCount(
                 visibleItems: visibleItems,
                 selectedItems: selectedItems
             ))
                 .lineLimit(1)
                 .font(FlashTheme.font(11))
-                .foregroundStyle(FlashTheme.mutedText)
+                .foregroundStyle(creationNotice == nil ? FlashTheme.mutedText : FlashTheme.text)
                 .monospacedDigit()
+                .help(creationNotice ?? "")
 
             Spacer()
 
@@ -373,40 +398,25 @@ extension FlashFileBrowserSidebar {
                     )
             }
 
-            browserButton(
-                systemName: showingDetails ? "list.bullet" : "tablecells",
-                help: showingDetails ? "Show Project List" : "Show Date and Kind Columns",
-                identifier: "terminal-file-sidebar.toggle-details"
-            ) {
-                showingDetails.toggle()
-            }
+            if !selectedItems.isEmpty {
+                browserButton(
+                    systemName: "doc.on.doc",
+                    help: copyTitle(for: selectedItems),
+                    identifier: "terminal-file-sidebar.copy"
+                ) {
+                    copyFiles(selectedItems)
+                }
+                .disabled(model.isPerformingOperation)
 
-            browserButton(
-                systemName: "doc.on.doc",
-                help: copyTitle(for: selectedItems),
-                identifier: "terminal-file-sidebar.copy"
-            ) {
-                copyFiles(selectedItems)
+                browserButton(
+                    systemName: "trash",
+                    help: trashTitle(for: selectedItems),
+                    identifier: "terminal-file-sidebar.trash"
+                ) {
+                    presentTrashConfirmation(for: selectedItems)
+                }
+                .disabled(model.isPerformingOperation)
             }
-            .disabled(selectedItems.isEmpty || model.isPerformingOperation)
-
-            browserButton(
-                systemName: "clipboard",
-                help: pasteTitle,
-                identifier: "terminal-file-sidebar.paste"
-            ) {
-                pasteFiles()
-            }
-            .disabled(model.currentDirectory == nil || model.isPerformingOperation)
-
-            browserButton(
-                systemName: "trash",
-                help: trashTitle(for: selectedItems),
-                identifier: "terminal-file-sidebar.trash"
-            ) {
-                presentTrashConfirmation(for: selectedItems)
-            }
-            .disabled(selectedItems.isEmpty || model.isPerformingOperation)
         }
         .padding(.horizontal, 8)
         .frame(height: 30)
@@ -448,7 +458,6 @@ extension FlashFileBrowserSidebar {
         systemName: String,
         help: String,
         identifier: String,
-        isActive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -457,7 +466,7 @@ extension FlashFileBrowserSidebar {
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(FlashFileBrowserButtonStyle(isActive: isActive))
+        .buttonStyle(FlashFileBrowserButtonStyle())
         .help(help)
         .accessibilityLabel(help)
         .accessibilityIdentifier(identifier)
@@ -466,13 +475,12 @@ extension FlashFileBrowserSidebar {
 }
 
 private struct FlashFileBrowserButtonStyle: ButtonStyle {
-    var isActive = false
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(isActive ? FlashTheme.accent : FlashTheme.secondaryText)
+            .foregroundStyle(FlashTheme.secondaryText)
             .background(
                 RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                     .fill(background(isPressed: configuration.isPressed))
@@ -483,7 +491,7 @@ private struct FlashFileBrowserButtonStyle: ButtonStyle {
 
     private func background(isPressed: Bool) -> Color {
         guard isEnabled else { return .clear }
-        if isActive || isPressed { return FlashTheme.selection }
+        if isPressed { return FlashTheme.selection }
         return isHovering ? FlashTheme.hover : .clear
     }
 }

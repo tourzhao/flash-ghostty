@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Ghostty
@@ -360,12 +361,55 @@ struct FlashFileBrowserModelTests {
         await model.create(.folder, named: "old", at: revision)
         #expect(await fileSystem.recordedMutations.isEmpty)
         await model.goBack()
-        await model.create(.file, named: "old.txt", at: revision)
+        let stale = await model.create(.file, named: "old.txt", at: revision)
+        #expect(stale == nil)
         #expect(await fileSystem.recordedMutations.isEmpty)
         await model.create(.file, named: "new.txt", at: model.locationRevision)
         #expect(await fileSystem.recordedMutations == [
             .createFile(name: "new.txt", directory: root, allowedRoot: root)
         ])
+    }
+
+    @Test
+    func hiddenCreationReturnsFeedbackWithoutChangingVisibility() async {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let root = makeRoot()
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        await model.synchronize(sessionID: SessionID(), directory: root)
+        let created = await model.create(.file, named: ".env", at: model.locationRevision)
+        #expect(created == root.appendingPathComponent(".env").standardizedFileURL)
+        #expect(!model.showingHiddenFiles)
+        #expect(model.items.isEmpty)
+    }
+
+    @Test
+    func menuRevealRejectsAReplacementBeforeTheFirstListing() async throws {
+        let root = makeRoot()
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let sessionID = SessionID()
+        let state = FlashFileBrowserSessionState(sessionID: sessionID, workingDirectoryURL: root)
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        let original = makeItem(
+            ".env", in: root, identity: .init(device: 1, inode: 7, generation: 1), isHidden: true
+        )
+        let replacement = makeItem(
+            ".env", in: root, identity: .init(device: 1, inode: 7, generation: 2), isHidden: true
+        )
+        state.requestReveal(
+            original.url, workingDirectoryURL: root, expectedIdentity: original.identity.filesystemIdentity
+        )
+        let request = try #require(state.revealRequest)
+        await fileSystem.setListing([replacement], for: root, showingHiddenFiles: true)
+        await model.synchronize(sessionID: sessionID, directory: root)
+
+        #expect(await model.reveal(request) == nil)
+        #expect(model.errorMessage == FlashFileBrowserFileSystemError.itemIsNotCurrent.localizedDescription)
+        #expect(model.items.isEmpty)
+        #expect(!model.showingHiddenFiles)
+
+        await fileSystem.setListing([original], for: root, showingHiddenFiles: true)
+        await model.synchronize(sessionID: sessionID, directory: root)
+        #expect(await model.reveal(request) == original)
     }
 
     @Test
@@ -405,6 +449,46 @@ struct FlashFileBrowserModelTests {
         #expect(model.currentDirectory == root)
         #expect(!model.canGoBack)
         #expect(await fileSystem.recordedLoadRequests.count == 2)
+    }
+
+    @Test
+    func acknowledgingRevealPreservesErrorsAndOnlyRetryReloads() async throws {
+        let fileSystem = ControlledFlashFileBrowserFileSystem()
+        let root = makeRoot()
+        let target = makeItem("target.swift", in: root)
+        let model = FlashFileBrowserModel(fileSystem: fileSystem)
+        let state = FlashFileBrowserSessionState(sessionID: SessionID(), workingDirectoryURL: root)
+
+        // Drive the same task IDs as the sidebar, including any follow-up
+        // synchronization scheduled by acknowledging the request.
+        var updates: [FlashFileBrowserSessionState.SynchronizationID] = []
+        let observation = state.$synchronizationID.removeDuplicates().dropFirst().sink { updates.append($0) }
+        defer { observation.cancel() }
+
+        for attempt in 1...2 {
+            if attempt == 2 { await fileSystem.setListing([target], for: root) }
+            state.requestReveal(target.url, workingDirectoryURL: root)
+            let request = try #require(state.revealRequest)
+            #expect(updates.first?.latestRevealID == request.id)
+            var result: FlashFileBrowserItem?
+            while !updates.isEmpty {
+                let update = updates.removeFirst()
+                await model.synchronize(sessionID: update.sessionID, directory: update.workingDirectoryURL)
+                if let pending = state.revealRequest {
+                    result = await model.reveal(pending.lexicalURL, refreshCurrentDirectory: false)
+                    state.acknowledgeRevealRequest(pending.id)
+                }
+            }
+            #expect(await fileSystem.recordedLoadRequests.count == attempt)
+            #expect(state.revealRequest == nil)
+            if attempt == 1 {
+                #expect(result == nil)
+                #expect(model.errorMessage == FlashFileBrowserModelError.itemUnavailable.localizedDescription)
+            } else {
+                #expect(result == target)
+                #expect(model.errorMessage == nil)
+            }
+        }
     }
 
     @Test

@@ -37,14 +37,39 @@ struct FlashFileBrowserSessionStateTests {
         )
         state.requestReveal(directory("A"), workingDirectoryURL: directory("A"))
         let request = try #require(state.revealRequest)
+        let duringReveal = state.synchronizationID
 
         state.synchronizeTerminalWorkingDirectory(directory("B"))
         state.synchronizeTerminalWorkingDirectory(directory("C"))
-        #expect(state.workingDirectoryURL == normalizedDirectory("A"))
+        #expect(state.synchronizationID == duringReveal)
 
         state.acknowledgeRevealRequest(request.id)
         #expect(state.revealRequest == nil)
+        #expect(state.synchronizationID != duringReveal)
         #expect(state.workingDirectoryURL == normalizedDirectory("C"))
+    }
+
+    @Test
+    func returningToRevealDirectorySkipsReloadUntilSessionReselection() throws {
+        let state = FlashFileBrowserSessionState(
+            sessionID: .init(),
+            workingDirectoryURL: directory("A")
+        )
+        state.requestReveal(directory("A"), workingDirectoryURL: directory("A"))
+        let request = try #require(state.revealRequest)
+        let duringReveal = state.synchronizationID
+        state.synchronizeTerminalWorkingDirectory(directory("B"))
+        state.synchronizeTerminalWorkingDirectory(directory("A"))
+        state.acknowledgeRevealRequest(request.id)
+        #expect(state.synchronizationID == duringReveal)
+
+        state.synchronizeSelection(false)
+        let inactive = state.synchronizationID
+        #expect(!inactive.isSelectedSession)
+        state.synchronizeSelection(true)
+        #expect(state.synchronizationID != inactive)
+        #expect(state.synchronizationID.isSelectedSession)
+        #expect(state.revealRequest == nil)
     }
 
     @Test

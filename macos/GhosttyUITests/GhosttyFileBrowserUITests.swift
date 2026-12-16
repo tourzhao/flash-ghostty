@@ -64,6 +64,32 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         )
     }
 
+    @MainActor
+    func testFileActionsMenuAndSelectionControls() throws {
+        let hidden = ".hidden.md"
+        try Data().write(to: workingDirectory.appendingPathComponent(hidden))
+        let app = try ghosttyApplication(
+            defaultsSuite: "\(Self.defaultsSuiteName).FileBrowserActions.\(UUID().uuidString)"
+        )
+        app.launch()
+        XCTAssertTrue(waitForInitialFileRow(in: app))
+        XCTAssertFalse(app.buttons[hidden].exists)
+        XCTAssertFalse(app.buttons["terminal-file-sidebar.copy"].exists)
+        XCTAssertFalse(app.buttons["terminal-file-sidebar.trash"].exists)
+
+        let more = element("terminal-file-sidebar.more", in: app)
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.click()
+        let showHidden = app.menuItems["Show Hidden Files"]
+        XCTAssertTrue(showHidden.waitForExistence(timeout: 5))
+        for title in ["New File…", "New Folder…", "Show Date and Kind Columns"] {
+            XCTAssertTrue(app.menuItems[title].isEnabled)
+        }
+        XCTAssertTrue(app.menuItems["Paste into \(workingDirectory.lastPathComponent)"].isEnabled)
+        showHidden.click()
+        XCTAssertTrue(app.buttons[hidden].waitForExistence(timeout: 5))
+    }
+
     /// Verifies the real Table focus bridge and the public macOS file-URL
     /// pasteboard format used when another app receives Command-V.
     @MainActor
@@ -99,6 +125,7 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         let selectionPublished = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 copyButton.exists && copyButton.isEnabled &&
+                    app.buttons["terminal-file-sidebar.trash"].exists &&
                     app.staticTexts["1 of 1 selected"].exists
             },
             object: app
@@ -164,6 +191,8 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         runShellCommand("cd \(shellQuoted(secondDirectory.path))", in: app)
         XCTAssertTrue(waitForFileRow(secondFile, in: app))
         XCTAssertTrue(app.buttons[firstFile].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Select new path"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Select second"].waitForExistence(timeout: 5))
 
         for (index, expectedFile, previousFile) in [(0, firstFile, secondFile), (1, secondFile, firstFile)] {
             app.typeKey("\(index + 1)", modifierFlags: .command)
@@ -532,7 +561,7 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         let predicate = NSPredicate { _, _ in
             target.exists &&
                 !displaced.exists &&
-                copyButton.isEnabled &&
+                copyButton.exists && copyButton.isEnabled &&
                 app.staticTexts["1 of 1 selected"].exists
         }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: app)

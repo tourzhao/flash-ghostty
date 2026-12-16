@@ -34,7 +34,7 @@ struct FlashFileBrowserTableScroller: NSViewRepresentable {
         private static let retryDelays: [TimeInterval] = [0, 0.016, 0.05, 0.1, 0.2]
 
         private var completedRequestID: UUID?
-        private var pendingRequestID: UUID?
+        private var pendingPresentation: FlashFileBrowserRevealPresentation?
         private var retryWorkItem: DispatchWorkItem?
 
         func scroll(
@@ -42,17 +42,17 @@ struct FlashFileBrowserTableScroller: NSViewRepresentable {
             from probe: NSView
         ) {
             guard completedRequestID != presentation.requestID,
-                  pendingRequestID != presentation.requestID else { return }
+                  pendingPresentation != presentation else { return }
 
             retryWorkItem?.cancel()
-            pendingRequestID = presentation.requestID
+            pendingPresentation = presentation
             attempt(presentation, from: probe, attemptIndex: 0)
         }
 
         func cancel() {
             retryWorkItem?.cancel()
             retryWorkItem = nil
-            pendingRequestID = nil
+            pendingPresentation = nil
         }
 
         private func attempt(
@@ -63,21 +63,21 @@ struct FlashFileBrowserTableScroller: NSViewRepresentable {
             let workItem = DispatchWorkItem { [weak self, weak probe] in
                 guard let self,
                       let probe,
-                      self.pendingRequestID == presentation.requestID else { return }
+                      self.pendingPresentation == presentation else { return }
 
                 if let tableView = self.nearestTableView(to: probe),
                    presentation.rowIndex >= 0,
                    presentation.rowIndex < tableView.numberOfRows {
                     tableView.scrollRowToVisible(presentation.rowIndex)
                     self.completedRequestID = presentation.requestID
-                    self.pendingRequestID = nil
+                    self.pendingPresentation = nil
                     self.retryWorkItem = nil
                     return
                 }
 
                 let nextAttemptIndex = attemptIndex + 1
                 guard Self.retryDelays.indices.contains(nextAttemptIndex) else {
-                    self.pendingRequestID = nil
+                    self.pendingPresentation = nil
                     self.retryWorkItem = nil
                     return
                 }

@@ -283,22 +283,7 @@ extension FlashFileBrowserSidebar {
             Divider()
         }
 
-        if let directory = model.currentDirectory {
-            Button("New File in \(directory.lastPathComponent)…") {
-                newItem(.file)
-            }
-            .disabled(model.isPerformingOperation)
-
-            Button("New Folder in \(directory.lastPathComponent)…") {
-                newItem(.folder)
-            }
-            .disabled(model.isPerformingOperation)
-        }
-
-        Button("Paste") {
-            pasteFiles()
-        }
-        .disabled(model.currentDirectory == nil || model.isPerformingOperation)
+        directoryCommands(inContextMenu: true)
 
         if items.count == 1, let item = items.first {
             Divider()

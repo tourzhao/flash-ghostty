@@ -9,14 +9,29 @@ struct FlashFileBrowserRevealRequest: Equatable, Identifiable, Sendable {
     let id: UUID
     let lexicalURL: URL
     let workingDirectoryURL: URL?
+    let expectedIdentity: FlashFilesystemIdentity?
 
     init(
         id: UUID = UUID(),
         lexicalURL: URL,
-        workingDirectoryURL: URL? = nil
+        workingDirectoryURL: URL? = nil,
+        expectedIdentity: FlashFilesystemIdentity? = nil
     ) {
         self.id = id
         self.lexicalURL = lexicalURL.standardizedFileURL
         self.workingDirectoryURL = workingDirectoryURL?.standardizedFileURL
+        self.expectedIdentity = expectedIdentity
+    }
+}
+
+extension FlashFileBrowserItemIdentity {
+    var filesystemIdentity: FlashFilesystemIdentity {
+        .init(
+            device: device,
+            inode: inode,
+            generation: generation,
+            birthtimeSeconds: birthtimeSeconds,
+            birthtimeNanoseconds: birthtimeNanoseconds
+        )
     }
 }

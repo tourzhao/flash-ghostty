@@ -484,6 +484,35 @@ private actor AsyncProjectionProbe {
 @Suite @MainActor
 struct FileBrowserPresentationStoreTests {
     @Test
+    func unchangedSelectionResolvesOncePerSnapshot() async {
+        let directory = URL(fileURLWithPath: "/tmp/Projection-Selection")
+        let items = makeItems(prefix: "file", count: 1_000, identityOffset: 0, directory: directory)
+        let store = FlashFileBrowserPresentationStore(sort: .projectOrder)
+        _ = await store.presentRevealedItem(items[0].id, items: items, directory: directory)
+
+        let all = Set(items.map(\.id))
+        for _ in 0..<100 {
+            #expect(store.presentedSelection(all).count == items.count)
+        }
+        #expect(store.selectionResolutionCount == 1)
+
+        let partial: Set = [items[2].id, items[0].id]
+        #expect(store.presentedSelection(partial) == [items[0], items[2]])
+        #expect(store.presentedSelection(partial) == [items[0], items[2]])
+        #expect(store.selectionResolutionCount == 2)
+        #expect(store.presentedSelection([items[1].id, items[0].id]) == [items[0], items[1]])
+        #expect(store.selectionResolutionCount == 3)
+
+        var refreshed = items
+        refreshed[1] = makeItem(items[1].name, inode: 2_000, directory: directory)
+        _ = await store.presentRevealedItem(items[0].id, items: refreshed, directory: directory)
+        #expect(store.presentedSelection([items[1].id, items[0].id]).isEmpty)
+        #expect(store.presentedSelection(all).isEmpty)
+        #expect(store.selectionResolutionCount == 5)
+        #expect(store.presentedSelection([]).isEmpty)
+    }
+
+    @Test
     func duplicateRevisionWhileRevealingPreservesSelectionAndScroll() async {
         let directory = URL(fileURLWithPath: "/tmp/Projection-Sharing")
         let probe = AsyncProjectionProbe()
@@ -503,6 +532,57 @@ struct FileBrowserPresentationStoreTests {
         let snapshot = await reveal.value
         #expect(snapshot?.rowByItemID[target.id] == 0)
         #expect(store.projectionStartCount == 1)
+    }
+
+    @Test
+    func revealFollowsSiblingUpdatesWhileSortingAndDismissalRestoresFilters() async throws {
+        let directory = URL(fileURLWithPath: "/tmp/Projection-Live")
+        let probe = AsyncProjectionProbe()
+        let store = FlashFileBrowserPresentationStore(
+            selectedTypes: [.init(fileExtension: "swift")],
+            sort: .projectOrder,
+            worker: .init { input in
+                _ = await probe.project(input)
+                return FlashFileBrowserPresentationProjector.project(input)
+            }
+        )
+        let target = makeItem("README.md", inode: 1, directory: directory)
+        let sibling = makeItem("a.swift", inode: 2, directory: directory)
+        let reveal = Task {
+            await store.presentRevealedItem(target.id, items: [target], directory: directory, sourceRevision: 1)
+        }
+        #expect(await probe.waitForProjectionStart())
+        store.setSource(items: [sibling, target], directory: directory, sourceRevision: 2)
+        store.setSource(items: [target, sibling], directory: directory, sourceRevision: 3)
+        #expect(store.pendingProjectionCount == 1)
+        await probe.releaseFirstProjection()
+        let snapshot = await reveal.value
+        #expect(snapshot?.rowByItemID[target.id] == 1)
+        #expect(store.projectionStartCount == 2)
+
+        // A subsequent request for the same root has no leaf to select.
+        store.dismissReveal()
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.snapshot.items.count != 1 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.snapshot.items == [sibling])
+    }
+
+    @Test
+    func filteringDuringRefreshCancelsTheOriginalReveal() async {
+        let directory = URL(fileURLWithPath: "/tmp/Projection-Filter")
+        let probe = AsyncProjectionProbe()
+        let store = FlashFileBrowserPresentationStore(worker: .init { await probe.project($0) })
+        let item = makeItem("target.swift", inode: 1, directory: directory)
+        let reveal = Task {
+            await store.presentRevealedItem(item.id, items: [item], directory: directory)
+        }
+        #expect(await probe.waitForProjectionStart())
+        store.setSource(items: [item], directory: directory)
+        store.setSearchQuery("unrelated")
+        await probe.releaseFirstProjection()
+        #expect(await reveal.value == nil)
     }
 
     @Test
@@ -692,8 +772,9 @@ struct FileBrowserPresentationStoreTests {
         let revealBecamePending = await waitForPendingProjection(in: store)
         #expect(revealBecamePending)
 
+        // A different inode at the original path must not inherit this reveal.
         let latestItem = makeItem(
-            "latest.swift",
+            revealTarget.name,
             inode: 3,
             directory: directory
         )
@@ -708,7 +789,7 @@ struct FileBrowserPresentationStoreTests {
         let startedFirstItemNames = await probe.startedFirstItemNames
         #expect(startedFirstItemNames == [
             "blocking.swift",
-            "latest.swift",
+            revealTarget.name,
         ])
         #expect(store.projectionStartCount == 2)
     }

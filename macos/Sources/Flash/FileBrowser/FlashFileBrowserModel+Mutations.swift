@@ -8,32 +8,29 @@ extension FlashFileBrowserModel {
 
     /// A shell can change the working directory while the name sheet is open.
     /// Never create the entry in a different directory or a rebound root.
-    func create(_ kind: NewItemKind, named name: String, at revision: UInt) async {
+    @discardableResult
+    func create(_ kind: NewItemKind, named name: String, at revision: UInt) async -> URL? {
         guard revision == locationRevision else {
             present(FlashFileBrowserModelError.locationChanged)
-            return
+            return nil
         }
-        switch kind {
-        case .file:
-            await performOperation(reloadAfterError: true) { fileSystem, directory, root in
-                _ = try await fileSystem.createFile(named: name, in: directory, allowedRoot: root)
+        // A post-commit provenance check can fail after creation. Reconcile
+        // even on error, but only announce success in the original directory.
+        var created: URL?
+        await performOperation(reloadAfterError: true) { fileSystem, directory, root in
+            switch kind {
+            case .file:
+                created = try await fileSystem.createFile(named: name, in: directory, allowedRoot: root)
+            case .folder:
+                created = try await fileSystem.createFolder(named: name, in: directory, allowedRoot: root)
             }
-        case .folder:
-            await createFolder(named: name)
         }
+        guard !Task.isCancelled, revision == locationRevision, errorMessage == nil else { return nil }
+        return created
     }
 
     func createFolder(named name: String) async {
-        // A post-commit provenance check can fail after the final pathname is
-        // already present. Always reload on create errors so the sidebar
-        // converges with disk even when directory monitoring misses the event.
-        await performOperation(reloadAfterError: true) { fileSystem, directory, root in
-            _ = try await fileSystem.createFolder(
-                named: name,
-                in: directory,
-                allowedRoot: root
-            )
-        }
+        await create(.folder, named: name, at: locationRevision)
     }
 
     func rename(_ item: FlashFileBrowserItem, to name: String) async {

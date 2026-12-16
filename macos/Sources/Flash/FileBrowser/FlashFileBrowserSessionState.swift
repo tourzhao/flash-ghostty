@@ -10,12 +10,22 @@ import Foundation
 /// update, even if split focus changed before the menu action completed.
 @MainActor
 final class FlashFileBrowserSessionState: ObservableObject {
-    let sessionID: SessionWorkspace.SessionID
+    /// A reveal starts one synchronization. Keep its ID after consuming the
+    /// request so acknowledgement alone cannot restart the sidebar task and
+    /// clear a reveal error with another directory read.
+    struct SynchronizationID: Equatable, Sendable {
+        let sessionID: SessionWorkspace.SessionID
+        var workingDirectoryURL: URL?
+        var isSelectedSession: Bool
+        let latestRevealID: UUID?
+    }
 
-    @Published private(set) var workingDirectoryURL: URL?
-    @Published private(set) var revealRequest: FlashFileBrowserRevealRequest?
+    @Published private(set) var synchronizationID: SynchronizationID
     @Published private(set) var selectedFileTypes: Set<FlashFileBrowserFileType>
-    @Published private(set) var isSelectedSession: Bool
+    private(set) var revealRequest: FlashFileBrowserRevealRequest?
+
+    var workingDirectoryURL: URL? { synchronizationID.workingDirectoryURL }
+    var isSelectedSession: Bool { synchronizationID.isSelectedSession }
 
     private var terminalWorkingDirectoryURL: URL?
     private var hasDeferredTerminalDirectoryUpdate = false
@@ -26,11 +36,15 @@ final class FlashFileBrowserSessionState: ObservableObject {
         selectedFileTypes: Set<FlashFileBrowserFileType> = [],
         isSelectedSession: Bool = true
     ) {
-        self.sessionID = sessionID
-        self.terminalWorkingDirectoryURL = Self.normalized(workingDirectoryURL)
-        self.workingDirectoryURL = Self.normalized(workingDirectoryURL)
+        let directory = Self.normalized(workingDirectoryURL)
+        self.terminalWorkingDirectoryURL = directory
+        self.synchronizationID = SynchronizationID(
+            sessionID: sessionID,
+            workingDirectoryURL: directory,
+            isSelectedSession: isSelectedSession,
+            latestRevealID: nil
+        )
         self.selectedFileTypes = selectedFileTypes
-        self.isSelectedSession = isSelectedSession
     }
 
     func synchronizeTerminalWorkingDirectory(_ directory: URL?) {
@@ -44,12 +58,14 @@ final class FlashFileBrowserSessionState: ObservableObject {
             hasDeferredTerminalDirectoryUpdate = true
             return
         }
-        workingDirectoryURL = directory
+        if workingDirectoryURL != directory {
+            synchronizationID.workingDirectoryURL = directory
+        }
     }
 
     func synchronizeSelection(_ isSelected: Bool) {
         guard isSelectedSession != isSelected else { return }
-        isSelectedSession = isSelected
+        synchronizationID.isSelectedSession = isSelected
     }
 
     func synchronizeSelectedFileTypes(
@@ -62,16 +78,22 @@ final class FlashFileBrowserSessionState: ObservableObject {
 
     func requestReveal(
         _ lexicalURL: URL,
-        workingDirectoryURL: URL?
+        workingDirectoryURL: URL?,
+        expectedIdentity: FlashFilesystemIdentity? = nil
     ) {
         let request = FlashFileBrowserRevealRequest(
             lexicalURL: lexicalURL,
-            workingDirectoryURL: workingDirectoryURL
+            workingDirectoryURL: workingDirectoryURL,
+            expectedIdentity: expectedIdentity
         )
         hasDeferredTerminalDirectoryUpdate = false
         revealRequest = request
-        self.workingDirectoryURL = request.workingDirectoryURL
-            ?? terminalWorkingDirectoryURL
+        synchronizationID = SynchronizationID(
+            sessionID: synchronizationID.sessionID,
+            workingDirectoryURL: Self.normalized(request.workingDirectoryURL) ?? terminalWorkingDirectoryURL,
+            isSelectedSession: isSelectedSession,
+            latestRevealID: request.id
+        )
     }
 
     func acknowledgeRevealRequest(_ requestID: UUID) {
@@ -79,10 +101,13 @@ final class FlashFileBrowserSessionState: ObservableObject {
         revealRequest = nil
         guard hasDeferredTerminalDirectoryUpdate else { return }
         hasDeferredTerminalDirectoryUpdate = false
-        workingDirectoryURL = terminalWorkingDirectoryURL
+        if workingDirectoryURL != terminalWorkingDirectoryURL {
+            synchronizationID.workingDirectoryURL = terminalWorkingDirectoryURL
+        }
     }
 
     private static func normalized(_ directory: URL?) -> URL? {
-        directory.map(FlashFileBrowserPathPolicy.standardized)
+        guard let directory, directory.isFileURL else { return directory }
+        return FlashFileBrowserPathPolicy.standardized(directory)
     }
 }

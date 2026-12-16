@@ -106,7 +106,7 @@ struct FlashTerminalFileTarget: Equatable, Sendable {
 
     /// The lexical identity catches a replaced file or symlink. The canonical
     /// identity separately catches replacement of the symlink destination.
-    private let lexicalIdentity: FlashFilesystemIdentity
+    let lexicalIdentity: FlashFilesystemIdentity
     private let canonicalIdentity: FlashFilesystemIdentity
 
     init?(

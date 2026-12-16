@@ -26,9 +26,8 @@ extension FlashFileBrowserSidebar {
         }
     }
 
-    func newItem(_ kind: FlashFileBrowserModel.NewItemKind) {
+    func newItem(_ kind: FlashFileBrowserModel.NewItemKind, at revision: UInt) {
         guard model.currentDirectory != nil, !model.isPerformingOperation else { return }
-        let revision = model.locationRevision
         // Wait for any context menu to dismiss before presenting the alert.
         DispatchQueue.main.async {
             guard revision == model.locationRevision, !model.isPerformingOperation else { return }
@@ -57,12 +56,10 @@ extension FlashFileBrowserSidebar {
         // it must never rewrite the user's persisted filter preference.
         selectedItemIDs.removeAll(keepingCapacity: true)
         revealPresentation = nil
+        presentation.dismissReveal()
         model.dismissReveal()
 
-        let target = await model.reveal(
-            request.lexicalURL,
-            refreshCurrentDirectory: false
-        )
+        let target = await model.reveal(request)
         guard !Task.isCancelled,
               sessionState.revealRequest?.id == request.id else { return }
 
@@ -83,6 +80,9 @@ extension FlashFileBrowserSidebar {
             ) {
                 selectedItemIDs = presentation.selectedItemIDs
                 revealPresentation = presentation
+            } else {
+                presentation.dismissReveal()
+                model.dismissReveal()
             }
         }
 
@@ -122,8 +122,12 @@ extension FlashFileBrowserSidebar {
     func pasteFiles() {
         guard model.currentDirectory != nil,
               !model.isPerformingOperation else { return }
+        let revision = model.locationRevision
         let urls = FlashFileBrowserClipboard.fileURLs()
-        Task { await model.paste(urls) }
+        Task {
+            guard revision == model.locationRevision else { return }
+            await model.paste(urls)
+        }
     }
 
     func presentTrashConfirmation(for items: [FlashFileBrowserItem]) {
@@ -177,13 +181,7 @@ enum FlashFileBrowserActivationExecutor {
         completion: @escaping Completion
     ) {
         (queue ?? validationQueue).async {
-            let expectedIdentity = FlashFilesystemIdentity(
-                device: item.identity.device,
-                inode: item.identity.inode,
-                generation: item.identity.generation,
-                birthtimeSeconds: item.identity.birthtimeSeconds,
-                birthtimeNanoseconds: item.identity.birthtimeNanoseconds
-            )
+            let expectedIdentity = item.identity.filesystemIdentity
             let expectedKind: FlashTerminalFileTarget.Kind = item.isDirectory
                 ? .directory
                 : .regularFile

@@ -389,14 +389,15 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     func requestRevealInFileBrowser(
-        _ lexicalURL: URL,
+        _ target: FlashTerminalFileTarget,
         workingDirectoryURL: URL?
     ) {
         guard usesSessionSidebar else { return }
 
         fileBrowserSessionState.requestReveal(
-            lexicalURL,
-            workingDirectoryURL: workingDirectoryURL
+            target.lexicalURL,
+            workingDirectoryURL: workingDirectoryURL,
+            expectedIdentity: target.lexicalIdentity
         )
         flashSessionTabCoordinator.synchronizeFileBrowserVisibility(true)
     }

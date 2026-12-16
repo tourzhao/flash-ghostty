@@ -44,11 +44,14 @@ struct FlashFileBrowserTableScrollerTests {
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(tableView.scrolledRows == [8])
 
-        coordinator.scroll(
-            presentation(requestID: UUID(), rowIndex: 3),
-            from: probe
-        )
+        // Before the next main-queue turn a refresh reorders this file.
+        let next = UUID()
+        coordinator.scroll(presentation(requestID: next, rowIndex: 4), from: probe)
+        coordinator.scroll(presentation(requestID: next, rowIndex: 3), from: probe)
         #expect(await waitUntil { tableView.scrolledRows == [8, 3] })
+        coordinator.scroll(presentation(requestID: next, rowIndex: 6), from: probe)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(tableView.scrolledRows == [8, 3])
         coordinator.cancel()
     }
 
@@ -90,8 +93,8 @@ struct FlashFileBrowserTableScrollerTests {
         .init(
             requestID: requestID,
             directoryPath: "/tmp",
-            targetItemID: "target-\(rowIndex)",
-            selectedItemIDs: ["target-\(rowIndex)"],
+            targetItemID: requestID.uuidString,
+            selectedItemIDs: [requestID.uuidString],
             rowIndex: rowIndex
         )
     }

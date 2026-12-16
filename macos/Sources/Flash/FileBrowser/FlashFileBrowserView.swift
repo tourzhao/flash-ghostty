@@ -35,6 +35,7 @@ struct FlashFileBrowserSidebar: View {
     @State var sortOrder = FlashFileBrowserListOrdering.defaultSortOrder
     @State var dialog: Dialog?
     @State var draftName = ""
+    @State var creationNotice: String?
     @State var revealPresentation: FlashFileBrowserRevealPresentation?
     @FocusState var focusedControl: FocusTarget?
 
@@ -82,16 +83,6 @@ struct FlashFileBrowserSidebar: View {
         case fileList
     }
 
-    private var taskIdentity: String {
-        let path = directoryForCurrentTask?.standardizedFileURL.path ?? "<nil>"
-        let requestID = sessionState.revealRequest?.id.uuidString ?? "<none>"
-        return "\(sessionState.sessionID.rawValue.uuidString)|\(path)|\(isSelectedSession)|\(requestID)"
-    }
-
-    private var directoryForCurrentTask: URL? {
-        sessionState.workingDirectoryURL
-    }
-
     var isSelectedSession: Bool {
         sessionState.isSelectedSession
     }
@@ -127,12 +118,13 @@ struct FlashFileBrowserSidebar: View {
     }
 
     var body: some View {
+        let synchronizationID = sessionState.synchronizationID
         let snapshot = presentation.snapshot
         let presentedItems = snapshot.items
-        let presentedSelection = snapshot.resolveSelection(selectedItemIDs) ?? []
+        let presentedSelection = presentation.presentedSelection(selectedItemIDs)
         let activeRevealPresentation = revealPresentation?.validated(
             currentDirectory: model.currentDirectory,
-            presentedItems: presentedItems
+            snapshot: snapshot
         )
 
         VStack(spacing: 0) {
@@ -159,13 +151,21 @@ struct FlashFileBrowserSidebar: View {
         .foregroundStyle(FlashTheme.text)
         .tint(FlashTheme.accent)
         .background(FlashTheme.sidebar)
-        .task(id: taskIdentity) {
-            model.setDirectoryMonitoringEnabled(isSelectedSession)
-            guard isSelectedSession else { return }
+        .task(id: creationNotice) {
+            guard creationNotice != nil else { return }
+            do {
+                try await Task.sleep(for: .seconds(4))
+                creationNotice = nil
+            } catch { return }
+        }
+        .task(id: synchronizationID) {
+            guard !Task.isCancelled, sessionState.synchronizationID == synchronizationID else { return }
+            model.setDirectoryMonitoringEnabled(synchronizationID.isSelectedSession)
+            guard synchronizationID.isSelectedSession else { return }
             let request = sessionState.revealRequest
             await model.synchronize(
-                sessionID: sessionState.sessionID,
-                directory: sessionState.workingDirectoryURL
+                sessionID: synchronizationID.sessionID,
+                directory: synchronizationID.workingDirectoryURL
             )
             guard !Task.isCancelled,
                   let request,
@@ -176,8 +176,9 @@ struct FlashFileBrowserSidebar: View {
             model.setDirectoryMonitoringEnabled(false)
         }
         .onChange(of: showingHiddenFiles) { newValue in
+            creationNotice = nil
             revealPresentation = nil
-            presentation.setRevealedItemID(nil)
+            presentation.dismissReveal()
             Task {
                 await model.setShowingHiddenFiles(newValue)
             }
@@ -190,8 +191,6 @@ struct FlashFileBrowserSidebar: View {
             )
         }
         .onChange(of: model.currentDirectory) { directory in
-            if case .create = dialog { dialog = nil }
-            revealPresentation = nil
             let changedPath = directory.map {
                 FlashFileBrowserPathPolicy.standardized($0).path
             }
@@ -199,6 +198,12 @@ struct FlashFileBrowserSidebar: View {
                 FlashFileBrowserPathPolicy.standardized($0).path
             }
             guard changedPath == currentPath else { return }
+            creationNotice = nil
+            if case .create = dialog { dialog = nil }
+            // A reveal can finish before SwiftUI delivers this directory change.
+            if revealPresentation?.directoryPath != currentPath {
+                revealPresentation = nil
+            }
             presentation.setDirectory(directory)
         }
         .onChange(of: searchText) { query in
@@ -215,10 +220,10 @@ struct FlashFileBrowserSidebar: View {
             presentation.setSort(newSort)
         }
         .onChange(of: selectedItemIDs) { itemIDs in
-            guard let revealPresentation,
+            guard itemIDs == selectedItemIDs, let revealPresentation,
                   !itemIDs.contains(revealPresentation.targetItemID) else { return }
             self.revealPresentation = nil
-            presentation.setRevealedItemID(nil)
+            presentation.dismissReveal()
             model.dismissReveal()
         }
         .onChange(of: presentation.snapshotRevision) { _ in
@@ -239,7 +244,13 @@ struct FlashFileBrowserSidebar: View {
                 Button("Create") {
                     let name = draftName
                     dialog = nil
-                    Task { await model.create(kind, named: name, at: revision) }
+                    creationNotice = nil
+                    Task {
+                        guard let url = await model.create(kind, named: name, at: revision),
+                              revision == model.locationRevision else { return }
+                        let hidden = !showingHiddenFiles && url.lastPathComponent.hasPrefix(".")
+                        creationNotice = "Created \(url.lastPathComponent)" + (hidden ? " (hidden)" : "")
+                    }
                 }
                 .disabled(draftName.isEmpty)
             case .rename(let item):

@@ -782,7 +782,7 @@ private final class FlashTerminalFileActionHandler: NSObject {
                 terminalController === payload.terminalController
             else { return }
             terminalController.requestRevealInFileBrowser(
-                target.lexicalURL,
+                target,
                 workingDirectoryURL: payload.workingDirectoryURL
             )
         }

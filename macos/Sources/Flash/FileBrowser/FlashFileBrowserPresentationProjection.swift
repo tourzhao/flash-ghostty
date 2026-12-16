@@ -280,9 +280,14 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     /// Keep the 10k-row payload out of SwiftUI's change-comparison path. Views
     /// observe the scalar revision and read this immutable snapshot on demand.
     private(set) var snapshot = FlashFileBrowserPresentationSnapshot.empty {
-        didSet { snapshotRevision &+= 1 }
+        didSet {
+            cachedSelection = nil
+            snapshotRevision &+= 1
+        }
     }
     @Published private(set) var snapshotRevision: UInt = 0
+    private var cachedSelection: (ids: Set<FlashFileBrowserItem.ID>, items: [FlashFileBrowserItem])?
+    private(set) var selectionResolutionCount = 0
     private(set) var projectionStartCount = 0
     /// Diagnostic evidence for the one-replaceable-pending invariant.
     var pendingProjectionCount: Int { pendingProjection == nil ? 0 : 1 }
@@ -292,8 +297,14 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     private var generation = FlashFileBrowserProjectionGeneration()
     private var debounceTask: Task<Void, Never>?
     private var projectionTask: Task<Void, Never>?
-    private var runningProjectionGeneration: UInt?
-    private var pendingProjection: ProjectionTicket?
+    private var pendingProjection: UInt?
+    // A reveal follows a file identity across directory refreshes. Each
+    // projection still has its own generation and may only commit once.
+    private struct RevealWaiter {
+        let id: UInt
+        let continuation: CheckedContinuation<FlashFileBrowserPresentationSnapshot?, Never>
+    }
+    private var revealWaiter: RevealWaiter?
     private let searchDebounceDuration: Duration
     private let worker: FlashFileBrowserPresentationWorker
 
@@ -318,7 +329,21 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     deinit {
         debounceTask?.cancel()
         projectionTask?.cancel()
-        pendingProjection?.completion?(nil)
+        revealWaiter?.continuation.resume(returning: nil)
+    }
+
+    /// Unrelated redraws reuse the selection in display order. Even a same-size
+    /// snapshot can change row order, metadata or filesystem identity.
+    func presentedSelection(_ ids: Set<FlashFileBrowserItem.ID>) -> [FlashFileBrowserItem] {
+        guard !ids.isEmpty else {
+            cachedSelection = nil
+            return []
+        }
+        if let cachedSelection, cachedSelection.ids == ids { return cachedSelection.items }
+        let items = snapshot.resolveSelection(ids) ?? []
+        cachedSelection = (ids, items)
+        selectionResolutionCount += 1
+        return items
     }
 
     func setSource(
@@ -330,13 +355,17 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
         // Reveal already installed this exact source. A delayed SwiftUI
         // notification must not supersede its pending selection and scroll.
         if let sourceRevision, sourceRevision == lastSourceRevision,
-           directoryPath == input.directoryPath, input.revealedItemID != nil,
-           pendingProjection?.completion != nil || runningProjectionGeneration == generation.current {
+           directoryPath == input.directoryPath, revealWaiter != nil {
             return
         }
         if input.directoryPath != directoryPath {
             input.revealedItemID = nil
             clearSnapshotIfNeeded()
+        } else if revealWaiter != nil, let target = input.revealedItemID,
+                  !items.contains(where: { $0.id == target }) {
+            // If a different file took the same path, release the caller
+            // immediately, even when an older sort is still blocked.
+            input.revealedItemID = nil
         }
         installSource(items, directoryPath: directoryPath, sourceRevision: sourceRevision)
         scheduleImmediateProjection()
@@ -377,14 +406,14 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
         scheduleImmediateProjection()
     }
 
-    func setRevealedItemID(_ itemID: FlashFileBrowserItem.ID?) {
-        guard input.revealedItemID != itemID else { return }
-        input.revealedItemID = itemID
+    func dismissReveal() {
+        guard input.revealedItemID != nil else { return }
+        input.revealedItemID = nil
         scheduleImmediateProjection()
     }
 
-    /// Projects and commits a reveal before the caller resolves its scroll row.
-    /// A concurrent source/filter change invalidates this result and returns nil.
+    /// Wait for the latest sort of the same directory and target. A new
+    /// reveal or a change to the directory or filters cancels the wait.
     func presentRevealedItem(
         _ itemID: FlashFileBrowserItem.ID,
         items: [FlashFileBrowserItem],
@@ -396,24 +425,40 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
             clearSnapshotIfNeeded()
         }
         installSource(items, directoryPath: directoryPath, sourceRevision: sourceRevision)
+        finishReveal(nil)
         input.revealedItemID = itemID
-        let requestGeneration = beginRequest()
+        let requestID = beginRequest()
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                enqueueProjection(
-                    .init(
-                        generation: requestGeneration,
-                        completion: { snapshot in
-                            continuation.resume(returning: snapshot)
-                        }
-                    )
-                )
+                revealWaiter = RevealWaiter(id: requestID, continuation: continuation)
+                enqueueProjection(requestID)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancelRequest(generation: requestGeneration)
+                self?.cancelReveal(id: requestID)
             }
+        }
+    }
+
+    private func finishReveal(_ result: FlashFileBrowserPresentationSnapshot?) {
+        let waiter = revealWaiter
+        revealWaiter = nil
+        waiter?.continuation.resume(returning: result)
+    }
+
+    private func cancelReveal(id: UInt) {
+        guard revealWaiter?.id == id else { return }
+        input.revealedItemID = nil
+        finishReveal(nil)
+        // A later refresh may carry a new directory listing. Keep that work
+        // scheduled, without the temporary reveal filter exception.
+        if !generation.accepts(id) {
+            scheduleImmediateProjection()
+        } else {
+            pendingProjection = nil
+            _ = generation.beginRequest()
+            projectionTask?.cancel()
         }
     }
 
@@ -441,7 +486,7 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     }
 
     private func scheduleImmediateProjection() {
-        enqueueProjection(.init(generation: beginRequest()))
+        enqueueProjection(beginRequest())
     }
 
     private func scheduleDebouncedProjection() {
@@ -457,7 +502,7 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
                   let self,
                   self.generation.accepts(requestGeneration) else { return }
             self.debounceTask = nil
-            self.enqueueProjection(.init(generation: requestGeneration))
+            self.enqueueProjection(requestGeneration)
         }
     }
 
@@ -468,97 +513,42 @@ final class FlashFileBrowserPresentationStore: ObservableObject {
     private func beginRequest() -> UInt {
         debounceTask?.cancel()
         debounceTask = nil
-        if let pendingProjection {
-            self.pendingProjection = nil
-            pendingProjection.completion?(nil)
-        }
+        pendingProjection = nil
+        if input.revealedItemID == nil { finishReveal(nil) }
         return generation.beginRequest()
     }
 
-    /// Keeps at most one running projection and one replaceable pending ticket.
-    /// The pending ticket contains no item array; `input` remains the sole
-    /// latest snapshot until that ticket is promoted to running work.
-    private func enqueueProjection(_ ticket: ProjectionTicket) {
+    /// At most one projection runs and one waits. Only the latest input is
+    /// retained while a previous synchronous sort finishes.
+    private func enqueueProjection(_ request: UInt) {
         guard projectionTask == nil else {
-            if let pendingProjection {
-                pendingProjection.completion?(nil)
-            }
-            pendingProjection = ticket
+            pendingProjection = request
             return
         }
-        startProjection(ticket)
-    }
-
-    private func startProjection(_ ticket: ProjectionTicket) {
-        precondition(projectionTask == nil)
         projectionStartCount += 1
         let requestInput = input
         let worker = worker
-        runningProjectionGeneration = ticket.generation
         projectionTask = Task { @MainActor [weak self] in
             let projection = await worker.project(requestInput)
-            guard let self else {
-                ticket.completion?(nil)
-                return
-            }
-
+            guard let self else { return }
             self.projectionTask = nil
-            self.runningProjectionGeneration = nil
-
-            let acceptedSnapshot: FlashFileBrowserPresentationSnapshot?
-            if !Task.isCancelled,
-               let projection,
-               self.generation.accepts(ticket.generation) {
-                self.snapshot = projection.snapshot
-                acceptedSnapshot = projection.snapshot
-            } else {
-                acceptedSnapshot = nil
+            if self.generation.accepts(request) {
+                if !Task.isCancelled, let projection {
+                    self.snapshot = projection.snapshot
+                    if let target = self.input.revealedItemID,
+                       projection.snapshot.rowByItemID[target] == nil {
+                        self.input.revealedItemID = nil
+                    }
+                    self.finishReveal(self.input.revealedItemID == nil ? nil : projection.snapshot)
+                } else {
+                    self.input.revealedItemID = nil
+                    self.finishReveal(nil)
+                }
             }
-            ticket.completion?(acceptedSnapshot)
-            self.startPendingProjectionIfNeeded()
-        }
-    }
-
-    private func startPendingProjectionIfNeeded() {
-        guard let pendingProjection else { return }
-        self.pendingProjection = nil
-        guard generation.accepts(pendingProjection.generation) else {
-            pendingProjection.completion?(nil)
-            return
-        }
-        startProjection(pendingProjection)
-    }
-
-    private func cancelRequest(generation requestGeneration: UInt) {
-        guard generation.accepts(requestGeneration) else { return }
-
-        if pendingProjection?.generation == requestGeneration {
-            let cancelledProjection = pendingProjection
-            pendingProjection = nil
-            _ = generation.beginRequest()
-            cancelledProjection?.completion?(nil)
-            return
-        }
-
-        guard runningProjectionGeneration == requestGeneration else { return }
-        _ = generation.beginRequest()
-        projectionTask?.cancel()
-    }
-
-    private struct ProjectionTicket: Sendable {
-        let generation: UInt
-        let completion: (@Sendable (
-            FlashFileBrowserPresentationSnapshot?
-        ) -> Void)?
-
-        init(
-            generation: UInt,
-            completion: (@Sendable (
-                FlashFileBrowserPresentationSnapshot?
-            ) -> Void)? = nil
-        ) {
-            self.generation = generation
-            self.completion = completion
+            if let pending = self.pendingProjection {
+                self.pendingProjection = nil
+                self.enqueueProjection(pending)
+            }
         }
     }
 }
