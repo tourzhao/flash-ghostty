@@ -2338,11 +2338,14 @@ pub fn semanticPrompt(
         },
 
         .end_command => {
-            // From a terminal state perspective, this doesn't really do
-            // anything. Other terminals appear to do nothing here. I think
-            // its reasonable at this point to reset our semantic content
-            // state but the spec doesn't really say what to do.
-            self.screens.active.cursorSetSemanticContent(.output);
+            const screen = self.screens.active;
+            // zsh sends a bare D on Ctrl+C or an empty return. A command
+            // that actually ran already switched to output at C, even if
+            // it printed nothing. Accept explicit status from D-only shells.
+            if (screen.cursor.semantic_content == .input and cmd.readOption(.exit_code) == null) {
+                @import("CommandBlock.zig").cancelInput(screen);
+            }
+            screen.cursorSetSemanticContent(.output);
         },
     }
 }

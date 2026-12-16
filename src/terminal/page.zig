@@ -2077,7 +2077,11 @@ pub const Row = packed struct(u64) {
     /// screen.
     dirty: bool = false,
 
-    _padding: u23 = 0,
+    /// An input closed without execution (e.g. zsh Ctrl+C). This belongs
+    /// to the primary prompt, so it follows the command into scrollback.
+    command_cancelled: bool = false,
+
+    _padding: u22 = 0,
 
     /// The semantic prompt state of the row. See `semantic_prompt`.
     pub const SemanticPrompt = enum(u2) {

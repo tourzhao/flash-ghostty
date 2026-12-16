@@ -2872,6 +2872,7 @@ pub fn cursorSetSemanticContent(self: *Screen, t: union(enum) {
             self.semantic_prompt.seen = true;
             cursor.semantic_content = .prompt;
             cursor.semantic_content_clear_eol = false;
+            if (kind == .initial) cursor.page_row.command_cancelled = false;
             cursor.page_row.semantic_prompt = switch (kind) {
                 .initial => .prompt,
                 // ZLE draws the right prompt on the last line of PS1.

@@ -1472,6 +1472,7 @@ fn testCompareStates(
         "wrap",
         "wrap_continuation",
         "semantic_prompt",
+        "command_cancelled",
         "dirty",
     }, 1);
 

@@ -2788,7 +2788,12 @@ const ReflowCursor = struct {
     }
 
     fn copyRowMetadata(self: *ReflowCursor, other: *const Row) void {
+        // A wider window can merge a wrapped continuation into a primary
+        // prompt. Keep the metadata of the first segment in that case.
+        if (self.x > 0 and self.page_row.semantic_prompt == .prompt and
+            other.wrap_continuation) return;
         self.page_row.semantic_prompt = other.semantic_prompt;
+        self.page_row.command_cancelled = other.command_cancelled;
     }
 };
 
