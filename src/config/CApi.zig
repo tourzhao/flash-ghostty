@@ -108,6 +108,25 @@ export fn ghostty_config_finalize(self: *Config) void {
     };
 }
 
+/// Apply the same conditional replay as App.updateConfig to a standalone,
+/// finalized configuration. This keeps previews separate from live surfaces.
+export fn ghostty_config_set_color_scheme(self: *Config, scheme_raw: c_int) bool {
+    const ColorScheme = @import("../apprt/structs.zig").ColorScheme;
+    const scheme = std.enums.fromInt(ColorScheme, scheme_raw) orelse return false;
+    var state = self._conditional_state;
+    state.theme = switch (scheme) {
+        .light => .light,
+        .dark => .dark,
+    };
+    const applied = self.changeConditionalState(state) catch |err| {
+        log.err("error applying config color scheme err={}", .{err});
+        return false;
+    } orelse return true;
+    self.deinit();
+    self.* = applied;
+    return true;
+}
+
 /// Set an embedding host's fallback font before finalization. Explicit fonts
 /// from configuration files, CLI arguments, and themes remain authoritative.
 export fn ghostty_config_set_default_font_family(self: *Config, family: ?[*:0]const u8) bool {
@@ -210,6 +229,25 @@ test "host theme C API preserves replay and explicit overrides" {
     var reset = cli.args.sliceIterator(&.{"--theme="});
     try cfg.loadIter(testing.allocator, &reset);
     try testing.expect(cfg.theme == null);
+}
+
+test "host theme C API treats an absolute path as a literal during replay" {
+    const testing = std.testing;
+    const TempDir = @import("../os/main.zig").TempDir;
+    var td = try TempDir.init();
+    defer td.deinit();
+    const name = if (builtin.os.tag == .windows) "Apps, Local=Beta" else "Apps, Local=Beta:1";
+    try td.dir.writeFile(testing.io, .{ .sub_path = name, .data = "font-size = 23\n" });
+    const path = try td.dir.realPathFileAlloc(testing.io, name, testing.allocator);
+    defer testing.allocator.free(path);
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+    try testing.expect(ghostty_config_load_theme(&cfg, path.ptr));
+    try cfg.finalize();
+    try testing.expectEqual(0, ghostty_config_diagnostics_count(&cfg));
+    try testing.expectEqualStrings(path, cfg.theme.?.light);
+    try testing.expectEqualStrings(path, cfg.theme.?.dark);
+    try testing.expectEqual(@as(f32, 23), cfg.@"font-size");
 }
 
 test "ghostty_config_get: bool" {

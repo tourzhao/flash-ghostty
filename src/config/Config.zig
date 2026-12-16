@@ -4292,6 +4292,13 @@ pub fn loadDefaultFiles(self: *Config, alloc: Allocator) !void {
     }
 }
 
+const font_family_fields = .{
+    "font-family",
+    "font-family-bold",
+    "font-family-italic",
+    "font-family-bold-italic",
+};
+
 /// Load and parse the CLI args.
 pub fn loadCliArgs(self: *Config, alloc_gpa: Allocator) !void {
     switch (builtin.os.tag) {
@@ -4342,6 +4349,12 @@ pub fn loadCliArgs(self: *Config, alloc_gpa: Allocator) !void {
         }
     }
 
+    var iter = try cli.args.argsIterator(alloc_gpa, global.args());
+    defer iter.deinit();
+    try self.loadCliIter(alloc_gpa, &iter);
+}
+
+fn loadCliIter(self: *Config, alloc_gpa: Allocator, iter: anytype) !void {
     // We set config-default-files to true here because this
     // should always be reset so we can detect if it is set
     // in the CLI since it is documented as having no affect
@@ -4355,21 +4368,12 @@ pub fn loadCliArgs(self: *Config, alloc_gpa: Allocator) !void {
     // font-family settings set via the CLI overwrite any prior values
     // rather than append. This avoids a UX oddity where you have to
     // specify `font-family=""` to clear the font families.
-    const fields = &[_][]const u8{
-        "font-family",
-        "font-family-bold",
-        "font-family-italic",
-        "font-family-bold-italic",
-    };
-    inline for (fields) |field| @field(self, field).overwrite_next = true;
+    inline for (font_family_fields) |field| @field(self, field).overwrite_next = true;
     defer {
-        inline for (fields) |field| @field(self, field).overwrite_next = false;
+        inline for (font_family_fields) |field| @field(self, field).overwrite_next = false;
     }
 
-    // Initialize our CLI iterator.
-    var iter = try cli.args.argsIterator(alloc_gpa, global.args());
-    defer iter.deinit();
-    try self.loadIter(alloc_gpa, &iter);
+    try self.loadIter(alloc_gpa, iter);
 
     // If we are not loading the default files, then we need to
     // replay the steps up to this point so that we can rebuild
@@ -4993,6 +4997,20 @@ pub fn parseManuallyHook(
 
         // Do not continue, we consumed everything.
         return false;
+    }
+
+    // Replay combines defaults, files and CLI arguments. Preserve the CLI's
+    // first-write reset for each specified family as an explicit empty entry.
+    // Further CLI values append fallbacks, and unspecified styles survive.
+    if (std.mem.startsWith(u8, arg, "--font-family")) {
+        inline for (font_family_fields) |field| {
+            const reset = "--" ++ field ++ "=";
+            if (@field(self, field).overwrite_next and arg.len > reset.len and
+                std.mem.startsWith(u8, arg, reset))
+            {
+                try self._replay_steps.append(alloc, .{ .arg = reset });
+            }
+        }
     }
 
     // Keep track of our input args for replay
@@ -10113,9 +10131,13 @@ pub const Theme = struct {
             if (std.mem.indexOf(u8, input, ":")) |idx| idx != 1 else false
         else
             std.mem.indexOf(u8, input, ":") != null;
-        if (std.mem.indexOf(u8, input, ",") != null or
-            std.mem.indexOf(u8, input, "=") != null or
-            has_colon)
+        // An absolute theme path can contain any of these delimiters, e.g.
+        // the application bundle's parent directory on macOS.
+        const trimmed = std.mem.trim(u8, input, cli.args.whitespace);
+        if (!std.fs.path.isAbsolute(trimmed) and
+            (std.mem.indexOf(u8, input, ",") != null or
+                std.mem.indexOf(u8, input, "=") != null or
+                has_colon))
         {
             self.* = try cli.args.parseAutoStruct(
                 Theme,
@@ -10125,9 +10147,6 @@ pub const Theme = struct {
             );
             return;
         }
-
-        // Trim our value
-        const trimmed = std.mem.trim(u8, input, cli.args.whitespace);
 
         // Set the value to the specified value directly.
         self.* = .{
@@ -10785,6 +10804,45 @@ test "host font fallback leaves core defaults and explicit font lists intact" {
     try testing.expectEqualStrings("User Font", explicit.@"font-family".list.items[0]);
     try testing.expectEqualStrings("Symbols Font", explicit.@"font-family".list.items[1]);
     try testing.expectEqualStrings("User Bold", explicit.@"font-family-bold".list.items[0]);
+}
+
+test "CLI font families retain first-write precedence through theme replay" {
+    const testing = std.testing;
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try td.dir.realPath(testing.io, &buf)];
+    try td.dir.writeFile(testing.io, .{ .sub_path = "light", .data = "font-family = Light\n" });
+    try td.dir.writeFile(testing.io, .{ .sub_path = "dark", .data = "font-family = Dark\n" });
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+    var manual = cli.args.sliceIterator(&.{
+        try std.fmt.allocPrint(cfg.arenaAlloc(), "--theme=light:{s}/light,dark:{s}/dark", .{ root, root }),
+        "--font-family=Menlo",
+        "--font-family-bold=Old Bold",
+        "--font-family-italic=Keep Italic",
+        "--font-family-bold-italic=Old Bold Italic",
+    });
+    try cfg.loadIter(testing.allocator, &manual);
+    var args = cli.args.sliceIterator(&.{
+        "--font-family=Monaco",
+        "--font-family=Symbols",
+        "--font-family-bold=New Bold",
+        "--font-family-bold-italic=New Bold Italic",
+    });
+    try cfg.loadCliIter(testing.allocator, &args);
+    try cfg.finalize();
+    var dark = (try cfg.changeConditionalState(.{ .theme = .dark })).?;
+    defer dark.deinit();
+    for ([_]*const Config{ &cfg, &dark }) |current| {
+        try testing.expectEqual(0, current._diagnostics.items().len);
+        try testing.expectEqual(2, current.@"font-family".count());
+        try testing.expectEqualStrings("Monaco", current.@"font-family".list.items[0]);
+        try testing.expectEqualStrings("Symbols", current.@"font-family".list.items[1]);
+        try testing.expectEqualStrings("New Bold", current.@"font-family-bold".list.items[0]);
+        try testing.expectEqualStrings("Keep Italic", current.@"font-family-italic".list.items[0]);
+        try testing.expectEqualStrings("New Bold Italic", current.@"font-family-bold-italic".list.items[0]);
+    }
 }
 
 test "host font fallback survives theme replay and cloning" {

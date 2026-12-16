@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var model: FlashSettingsModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selection: FlashSettingsSection
     @State private var query = ""
     @FocusState private var isSearchFocused: Bool
@@ -29,6 +30,8 @@ struct SettingsView: View {
         .foregroundStyle(FlashTheme.text)
         .tint(FlashTheme.accent)
         .background(FlashTheme.canvas)
+        .onAppear { model.colorScheme = colorScheme }
+        .onChange(of: colorScheme) { model.colorScheme = $0 }
         .accessibilityIdentifier("settings.window")
     }
 

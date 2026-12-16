@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import GhosttyKit
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -67,6 +68,95 @@ struct FlashSettingsModelTests {
         #expect(ghostty_config_get(pointer, &minimum, contrast.key, UInt(contrast.key.utf8.count)))
         #expect(minimum == 4.5)
         #expect(abs(config.unfocusedSplitOpacity - 0.35) < 0.0001)
+    }
+
+    @Test(arguments: ["light", "dark"])
+    func eitherMissingThemeBranchPreventsSavingAllChanges(missing: String) throws {
+        let fixture = try Fixture(config: "font-size = 13\n")
+        let original = "font-size = 15\n"
+        try fixture.writeOverrides(original)
+        let light = fixture.root.appendingPathComponent("light")
+        let dark = fixture.root.appendingPathComponent("dark")
+        let valid = missing == "light" ? dark : light
+        try Data("foreground = ffffff\n".utf8).write(to: valid)
+        var reloads = 0
+        let model = fixture.model { reloads += 1 }
+        model.colorScheme = missing == "light" ? .dark : .light
+        model.set("light:\(light.path),dark:\(dark.path)", for: try setting("theme"))
+        model.sidebarRowHeight = 96
+        #expect(!model.apply())
+        #expect(model.error?.contains(missing.capitalized) == true)
+        #expect(model.isDirty)
+        #expect(reloads == 0)
+        #expect(try String(contentsOf: fixture.overrideURL, encoding: .utf8) == original)
+        #expect(fixture.persistedPreference(forKey: TerminalSessionSidebarPreferences.sessionRowHeightKey) == nil)
+    }
+
+    @Test
+    func themeSampleAndInheritedSettingsFollowAppearanceWithoutOverwritingDrafts() throws {
+        let fixture = try Fixture(config: "font-size = 13\n")
+        let light = fixture.root.appendingPathComponent("light")
+        let dark = fixture.root.appendingPathComponent("dark")
+        try Data("background = ffffff\ncursor-style = bar\n".utf8).write(to: light)
+        try Data("background = 010203\ncursor-style = underline\n".utf8).write(to: dark)
+        let model = fixture.model()
+        let theme = try setting("theme")
+        let cursor = try setting("cursor-style")
+        model.colorScheme = .dark
+        model.set("light:\(light.path),dark:\(dark.path)", for: theme)
+        #expect(model.themeSample == nil)
+        model.colorScheme = .light
+        #expect(model.themeSample == nil)
+        #expect(model.apply())
+        let lightSample = try #require(model.themeSample)
+        #expect(model.value(for: cursor) == "bar")
+        model.colorScheme = .dark
+        let darkSample = try #require(model.themeSample)
+        #expect(darkSample.background != lightSample.background)
+        #expect(model.value(for: cursor) == "underline")
+        #expect(!model.isDirty)
+        model.discard()
+        #expect(model.themeSample?.background == darkSample.background)
+        model.set("18", for: try setting("font-size"))
+        model.set("block", for: cursor)
+        model.reset(cursor)
+        #expect(model.value(for: cursor) == "underline")
+        model.colorScheme = .light
+        #expect(model.themeSample?.background == lightSample.background)
+        #expect(model.value(for: cursor) == "bar")
+        #expect(model.value(forKey: "font-size") == "18")
+        #expect(model.isDirty)
+    }
+
+    @Test(arguments: [false, true])
+    func returningToSavedThemeAfterResetRestoresInheritedFields(savedOverride: Bool) throws {
+        let fixture = try Fixture(config: "font-size = 13\n")
+        let saved = fixture.root.appendingPathComponent("saved")
+        let draft = fixture.root.appendingPathComponent("draft")
+        try Data("background = 010203\ncursor-style = bar\n".utf8).write(to: saved)
+        try Data("background = ffffff\ncursor-style = underline\n".utf8).write(to: draft)
+        let original = "theme = \(saved.path)\n" + (savedOverride ? "cursor-style = block\n" : "")
+        try fixture.writeOverrides(original)
+        var reloads = 0
+        let model = fixture.model { reloads += 1 }
+        let theme = try setting("theme")
+        let cursor = try setting("cursor-style")
+        let background = try #require(model.themeSample).background
+
+        model.set(draft.path, for: theme)
+        if !savedOverride { model.set("block", for: cursor) }
+        model.reset(cursor)
+        #expect(model.value(for: cursor) == "underline")
+        #expect(model.themeSample?.background != background)
+
+        model.set(saved.path, for: theme)
+        #expect(model.value(for: cursor) == "bar")
+        #expect(model.themeSample?.background == background)
+        #expect(!model.isOverridden(cursor))
+        #expect(model.isDirty == savedOverride)
+        #expect(model.error == nil)
+        #expect(reloads == 0)
+        #expect(try String(contentsOf: fixture.overrideURL, encoding: .utf8) == original)
     }
 
     @Test(arguments: ["light", "dark", "system"])

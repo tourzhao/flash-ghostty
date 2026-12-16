@@ -154,31 +154,6 @@ pub fn open(
             theme,
             diags,
         ) orelse return null;
-        const stat = file.stat(global.io()) catch |err| {
-            try diags.append(arena_alloc, .{
-                .message = try std.fmt.allocPrintSentinel(
-                    arena_alloc,
-                    "not reading theme from \"{s}\": {}",
-                    .{ theme, err },
-                    0,
-                ),
-            });
-            return null;
-        };
-        switch (stat.kind) {
-            .file => {},
-            else => {
-                try diags.append(arena_alloc, .{
-                    .message = try std.fmt.allocPrintSentinel(
-                        arena_alloc,
-                        "not reading theme from \"{s}\": it is a {s}",
-                        .{ theme, @tagName(stat.kind) },
-                        0,
-                    ),
-                });
-                return null;
-            },
-        }
         return .{ .path = theme, .file = file };
     }
 
@@ -198,35 +173,10 @@ pub fn open(
     // Iterate over the possible locations to try to find the
     // one that exists.
     var it: LocationIterator = .{ .arena_alloc = arena_alloc };
-    const cwd = std.Io.Dir.cwd();
     while (try it.next()) |loc| {
         const path = try std.fs.path.join(arena_alloc, &.{ loc.dir, theme });
-        if (cwd.openFile(global.io(), path, .{})) |file| {
-            const stat = file.stat(global.io()) catch |err| {
-                try diags.append(arena_alloc, .{
-                    .message = try std.fmt.allocPrintSentinel(
-                        arena_alloc,
-                        "not reading theme from \"{s}\": {}",
-                        .{ theme, err },
-                        0,
-                    ),
-                });
-                return null;
-            };
-            switch (stat.kind) {
-                .file => {},
-                else => {
-                    try diags.append(arena_alloc, .{
-                        .message = try std.fmt.allocPrintSentinel(
-                            arena_alloc,
-                            "not reading theme from \"{s}\": it is a {s}",
-                            .{ theme, @tagName(stat.kind) },
-                            0,
-                        ),
-                    });
-                    return null;
-                },
-            }
+        if (openFile(path)) |file| {
+            if (!try checkRegularFile(arena_alloc, file, theme, diags)) return null;
             return .{
                 .path = path,
                 .file = file,
@@ -284,7 +234,7 @@ pub fn openAbsolute(
     theme: []const u8,
     diags: *cli.DiagnosticList,
 ) error{OutOfMemory}!?std.Io.File {
-    return std.Io.Dir.openFileAbsolute(global.io(), theme, .{}) catch |err| {
+    const file = openFile(theme) catch |err| {
         switch (err) {
             error.FileNotFound => try diags.append(arena_alloc, .{
                 .message = try std.fmt.allocPrintSentinel(
@@ -306,4 +256,69 @@ pub fn openAbsolute(
 
         return null;
     };
+    if (!try checkRegularFile(arena_alloc, file, theme, diags)) return null;
+    return file;
+}
+
+/// Settings loads both theme variants on the main thread. On macOS a
+/// named pipe must not wait for a writer before we can inspect its type.
+fn openFile(path: []const u8) !std.Io.File {
+    const cwd = std.Io.Dir.cwd();
+    if (builtin.os.tag != .macos) return cwd.openFile(global.io(), path, .{});
+    return .{
+        .handle = try std.posix.openat(cwd.handle, path, .{
+            .CLOEXEC = true,
+            .NOCTTY = true,
+            .NONBLOCK = true,
+        }, 0),
+        .flags = .{ .nonblocking = true },
+    };
+}
+
+/// Take ownership of the handle unless it is safe for the caller to read.
+fn checkRegularFile(
+    alloc: Allocator,
+    file: std.Io.File,
+    theme: []const u8,
+    diags: *cli.DiagnosticList,
+) error{OutOfMemory}!bool {
+    const stat = file.stat(global.io()) catch |err| {
+        file.close(global.io());
+        try diags.append(alloc, .{
+            .message = try std.fmt.allocPrintSentinel(alloc, "not reading theme from \"{s}\": {}", .{ theme, err }, 0),
+        });
+        return false;
+    };
+    if (stat.kind == .file) return true;
+
+    file.close(global.io());
+    try diags.append(alloc, .{
+        .message = try std.fmt.allocPrintSentinel(
+            alloc,
+            "not reading theme from \"{s}\": it is a {s}",
+            .{ theme, @tagName(stat.kind) },
+            0,
+        ),
+    });
+    return false;
+}
+
+test "reject a theme pipe without waiting for a writer" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const c = struct {
+        extern "c" fn mkfifo(path: [*:0]const u8, mode: std.posix.mode_t) c_int;
+    };
+    const testing = std.testing;
+    var td = try internal_os.TempDir.init();
+    defer td.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try td.dir.realPath(testing.io, &buf)];
+    const path = try std.fmt.allocPrintSentinel(alloc, "{s}/pipe", .{root}, 0);
+    try testing.expectEqual(0, c.mkfifo(path, 0o600));
+    var diags: cli.DiagnosticList = .{};
+    try testing.expect(try open(alloc, path, &diags) == null);
+    try testing.expectEqual(1, diags.items().len);
 }

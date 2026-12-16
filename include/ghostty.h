@@ -1171,6 +1171,9 @@ GHOSTTY_API bool ghostty_config_load_theme(ghostty_config_t, const char*);
 GHOSTTY_API void ghostty_config_load_default_files(ghostty_config_t);
 GHOSTTY_API void ghostty_config_load_recursive_files(ghostty_config_t);
 GHOSTTY_API void ghostty_config_finalize(ghostty_config_t);
+// Re-evaluate a finalized, privately owned config for another appearance.
+// Invalidates borrowed config values. Check diagnostics after switching.
+GHOSTTY_API bool ghostty_config_set_color_scheme(ghostty_config_t, ghostty_color_scheme_e);
 // Set a copied host fallback before finalization; explicit config/theme fonts
 // take precedence. NULL or an empty string restores the core's normal fallback.
 GHOSTTY_API bool ghostty_config_set_default_font_family(ghostty_config_t, const char*);

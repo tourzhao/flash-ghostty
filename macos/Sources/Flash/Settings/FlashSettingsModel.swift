@@ -37,16 +37,23 @@ final class FlashSettingsModel: ObservableObject {
 
     let fontNames: [String]
     let themeNames: [String]
-    private var appliedSample: FlashThemeSample?
-    @Published private(set) var themeSample: FlashThemeSample?
+    @Published var colorScheme: ColorScheme = NSApplication.shared.effectiveAppearance.isDark ? .dark : .light
+    @Published private var applied: [ColorScheme: EffectiveSettings] = [:]
+    @Published private var preview: [ColorScheme: EffectiveSettings] = [:]
+    private var previewTheme: String?
+    private var bundledSample: FlashThemeSample?
     private let configPath: String?
     private let store: FlashSettingsStore
     private let defaults: UserDefaults
     private let reload: () -> Void
     private let openConfiguration: () -> Void
     private var snapshot: FlashSettingsStore.Snapshot?
-    private var inherited: [String: String] = [:]
     private var initialWorkspace: Workspace = .init()
+
+    private struct EffectiveSettings {
+        let values: [String: String]
+        let sample: FlashThemeSample?
+    }
 
     private struct Workspace: Equatable {
         var fontSize = TerminalSessionSidebarPreferences.defaultSessionFontSize
@@ -102,15 +109,21 @@ final class FlashSettingsModel: ObservableObject {
     }
 
     func value(forKey key: String) -> String {
-        overrides[key] ?? inherited[key] ?? ""
+        overrides[key] ?? preview[colorScheme]?.values[key] ?? ""
     }
 
     func isOverridden(_ setting: FlashSetting) -> Bool { overrides[setting.key] != nil }
 
+    var themeSample: FlashThemeSample? {
+        if overrides["theme"] == previewTheme { return preview[colorScheme]?.sample }
+        if overrides["theme"] == snapshot?.values["theme"] { return applied[colorScheme]?.sample }
+        return bundledSample
+    }
+
     /// Preview only trusted bundled themes. Saved colors include any overrides
     /// in the user's configuration and are refreshed after applying changes.
     func sample(for name: String) -> FlashThemeSample? {
-        if name == (snapshot?.values["theme"] ?? "") { return appliedSample }
+        if name == (snapshot?.values["theme"] ?? "") { return applied[colorScheme]?.sample }
         guard themeNames.contains(name),
               let file = Bundle.main.resourceURL?.appendingPathComponent("ghostty/themes/\(name)"),
               let pointer = ghostty_config_new() else { return nil }
@@ -125,25 +138,37 @@ final class FlashSettingsModel: ObservableObject {
             return
         }
         overrides[setting.key] = value
-        if setting.key == "theme" { themeSample = sample(for: value) }
         error = nil
         status = nil
+        guard setting.key == "theme" else { return }
+        if let snapshot, value == snapshot.values["theme"], value != previewTheme {
+            // A reset may have resolved inherited fields against a different
+            // draft theme. Reuse saved values unless an override was removed.
+            if snapshot.values.keys.allSatisfy({ overrides[$0] != nil }) {
+                preview = applied
+                previewTheme = value
+            } else {
+                refreshPreview()
+            }
+        } else {
+            bundledSample = sample(for: value)
+        }
     }
 
     func reset(_ setting: FlashSetting) {
         overrides.removeValue(forKey: setting.key)
         error = nil
         status = nil
+        refreshPreview()
+    }
+
+    private func refreshPreview() {
         guard let snapshot else { return }
         do {
-            inherited = try store.withCandidate(values: overrides, expected: snapshot) { candidate in
-                let config = Ghostty.Config(at: configPath, settingsOverride: candidate)
-                guard config.loaded, config.errors.isEmpty else {
-                    throw SettingsError("Could not preview the draft settings: " + config.errors.joined(separator: "\n"))
-                }
-                if setting.key == "theme" { themeSample = FlashThemeSample(config: config) }
-                return Self.readValues(from: config)
+            preview = try store.withCandidate(values: overrides, expected: snapshot) { candidate in
+                try readSettings(candidate: candidate)
             }
+            previewTheme = overrides["theme"]
         } catch {
             self.error = error.localizedDescription
         }
@@ -156,13 +181,10 @@ final class FlashSettingsModel: ObservableObject {
                 throw SettingsError("GUI settings are disabled for this launch. Start without --config-default-files=false to edit them.")
             }
             let newSnapshot = try store.read()
-            let effective = Ghostty.Config(at: configPath)
-            guard effective.loaded else { throw SettingsError("The terminal configuration could not be loaded.") }
+            let effective = try readSettings()
             snapshot = newSnapshot
             overrides = newSnapshot.values
-            inherited = Self.readValues(from: effective)
-            appliedSample = FlashThemeSample(config: effective)
-            themeSample = appliedSample
+            updateSavedSettings(effective)
             sidebarFontSize = TerminalSessionSidebarPreferences.sessionFontSize(
                 number(for: TerminalSessionSidebarPreferences.sessionFontSizeKey,
                        fallback: TerminalSessionSidebarPreferences.defaultSessionFontSize)
@@ -197,25 +219,17 @@ final class FlashSettingsModel: ObservableObject {
             try validateDraft()
             let changedTerminalSettings = overrides != snapshot.values
             if changedTerminalSettings {
+                var validated: [ColorScheme: EffectiveSettings] = [:]
                 self.snapshot = try store.save(values: overrides, expected: snapshot) { candidate in
-                    let config = Ghostty.Config(at: configPath, settingsOverride: candidate)
-                    guard config.loaded else { throw SettingsError("The new configuration could not be loaded.") }
-                    guard config.errors.isEmpty else {
-                        throw SettingsError("Settings were not saved: " + config.errors.joined(separator: "\n"))
-                    }
+                    validated = try readSettings(candidate: candidate)
                 }
+                updateSavedSettings(validated)
             }
             // Write only changed UI preferences. Other windows may have resized
             // a sidebar or changed hidden-file visibility while Settings was open.
             saveWorkspace()
             initialWorkspace = workspace
-            if changedTerminalSettings {
-                reload()
-                let effective = Ghostty.Config(at: configPath)
-                inherited = Self.readValues(from: effective)
-                appliedSample = FlashThemeSample(config: effective)
-                themeSample = appliedSample
-            }
+            if changedTerminalSettings { reload() }
             status = changedTerminalSettings
                 ? "Settings applied. Window layout changes take effect in new windows."
                 : "Workspace settings applied."
@@ -244,6 +258,34 @@ final class FlashSettingsModel: ObservableObject {
 
     private func number(for key: String, fallback: Double) -> Double {
         (defaults.object(forKey: key) as? NSNumber)?.doubleValue ?? fallback
+    }
+
+    private func updateSavedSettings(_ effective: [ColorScheme: EffectiveSettings]) {
+        applied = effective
+        preview = effective
+        previewTheme = overrides["theme"]
+        bundledSample = nil
+    }
+
+    /// Capture both appearances from the same inputs before committing a draft.
+    /// Existing invalid files remain editable. Appearance switches can then
+    /// update the preview without reading paths entered in the text field.
+    private func readSettings(candidate: URL? = nil) throws -> [ColorScheme: EffectiveSettings] {
+        let config = Ghostty.Config(at: configPath, settingsOverride: candidate)
+        guard let pointer = config.config else { throw SettingsError("The terminal configuration could not be loaded.") }
+        var result: [ColorScheme: EffectiveSettings] = [:]
+        for scheme in [ColorScheme.light, .dark] {
+            let target = scheme == .light ? GHOSTTY_COLOR_SCHEME_LIGHT : GHOSTTY_COLOR_SCHEME_DARK
+            guard ghostty_config_set_color_scheme(pointer, target) else {
+                throw SettingsError("The terminal color scheme could not be loaded.")
+            }
+            if candidate != nil, !config.errors.isEmpty {
+                let name = scheme == .light ? "Light" : "Dark"
+                throw SettingsError("\(name) appearance has invalid settings. " + config.errors.joined(separator: "\n"))
+            }
+            result[scheme] = EffectiveSettings(values: Self.readValues(from: config), sample: FlashThemeSample(config: config))
+        }
+        return result
     }
 
     private func validateDraft() throws {
