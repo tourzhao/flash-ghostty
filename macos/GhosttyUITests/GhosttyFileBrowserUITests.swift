@@ -94,10 +94,6 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
     /// pasteboard format used when another app receives Command-V.
     @MainActor
     func testCommandCCopiesSelectedFileToSystemPasteboard() throws {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        defer { pasteboard.clearContents() }
-
         let app = try ghosttyApplication(
             defaultsSuite: "\(Self.defaultsSuiteName).FileBrowserCopy.\(UUID().uuidString)"
         )
@@ -135,6 +131,10 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
             .completed,
             "The real Table selection must reach the command bridge before Command-C"
         )
+        let originalItems = savePasteboard()
+        defer { restorePasteboard(originalItems) }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
         app.typeKey("c", modifierFlags: .command)
 
         let expectedURL = workingDirectory
@@ -566,33 +566,6 @@ final class GhosttyFileBrowserUITests: GhosttyCustomConfigCase {
         }
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: app)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
-    }
-
-    @MainActor
-    private func pasteText(_ value: String, into element: XCUIElement) {
-        let pasteboard = NSPasteboard.general
-        let originalItems = pasteboard.pasteboardItems?.map { item in
-            item.types.compactMap { type in
-                item.data(forType: type).map { (type, $0) }
-            }
-        }
-        defer {
-            pasteboard.clearContents()
-            if let originalItems {
-                let restoredItems = originalItems.map { values in
-                    let item = NSPasteboardItem()
-                    for (type, data) in values {
-                        item.setData(data, forType: type)
-                    }
-                    return item
-                }
-                pasteboard.writeObjects(restoredItems)
-            }
-        }
-
-        pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.setString(value, forType: .string))
-        element.typeKey("v", modifierFlags: .command)
     }
 
     private func shellQuoted(_ value: String) -> String {

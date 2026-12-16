@@ -6,7 +6,6 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
     private static let marker = "FLASHCLIPBOARDTOKEN4862"
     private static let fixtureLine = marker + " SECONDWORD"
     private static let clipboardSentinel = "CLIPBOARD_UNCHANGED"
-    private typealias PasteboardSnapshot = [[(NSPasteboard.PasteboardType, Data)]]
 
     private let fixtureDirectory = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -37,10 +36,10 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
 
     @MainActor
     func testRightClickCopiesExactSelectionAndShowsFeedback() throws {
+        let (app, terminal) = try launchFixture()
         let originalItems = savePasteboard()
         defer { restorePasteboard(originalItems) }
         seedPasteboard()
-        let (app, terminal) = try launchFixture()
         let markerPoint = firstRowPoint(in: terminal)
         markerPoint.doubleClick()
         XCTAssertEqual(
@@ -67,10 +66,10 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
 
     @MainActor
     func testControlClickCopiesExactSelectionAndShowsFeedback() throws {
+        let (app, terminal) = try launchFixture()
         let originalItems = savePasteboard()
         defer { restorePasteboard(originalItems) }
         seedPasteboard()
-        let (app, terminal) = try launchFixture()
         let markerPoint = firstRowPoint(in: terminal)
         markerPoint.doubleClick()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), Self.clipboardSentinel)
@@ -92,11 +91,11 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
 
     @MainActor
     func testControlClickWithCopyOnSelectPreservesOnlySelectedWord() throws {
+        try updateFixtureConfig(copyOnSelect: "clipboard", clickRepeatInterval: 10_000)
+        let (app, terminal) = try launchFixture()
         let originalItems = savePasteboard()
         defer { restorePasteboard(originalItems) }
         seedPasteboard()
-        try updateFixtureConfig(copyOnSelect: "clipboard", clickRepeatInterval: 10_000)
-        let (app, terminal) = try launchFixture()
         let markerPoint = firstRowPoint(in: terminal)
         markerPoint.doubleClick()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), Self.marker)
@@ -120,10 +119,10 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
 
     @MainActor
     func testRightClickWithoutSelectionLeavesClipboardUnchanged() throws {
+        let (app, terminal) = try launchFixture()
         let originalItems = savePasteboard()
         defer { restorePasteboard(originalItems) }
         seedPasteboard()
-        let (app, terminal) = try launchFixture()
         firstRowPoint(in: terminal).doubleClick()
 
         // Clicking the next, blank row clears the previous word selection.
@@ -138,10 +137,10 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
 
     @MainActor
     func testFileBrowserRightClickKeepsMenuAndCopiesFileURL() throws {
+        let (app, _) = try launchFixture()
         let originalItems = savePasteboard()
         defer { restorePasteboard(originalItems) }
         seedPasteboard()
-        let (app, _) = try launchFixture()
         let table = app.descendants(matching: .any)["terminal-file-sidebar.list"]
         XCTAssertTrue(table.waitForExistence(timeout: 5))
         let file = app.buttons["copy-target.txt"]
@@ -247,27 +246,6 @@ final class GhosttyClipboardUITests: GhosttyCustomConfigCase {
     @MainActor
     private func terminalContextMenu(in app: XCUIApplication) -> XCUIElement {
         app.menus.containing(.menuItem, identifier: "Reset Terminal").firstMatch
-    }
-
-    @MainActor
-    private func savePasteboard() -> PasteboardSnapshot {
-        NSPasteboard.general.pasteboardItems?.map { item in
-            item.types.compactMap { type in
-                item.data(forType: type).map { (type, $0) }
-            }
-        } ?? []
-    }
-
-    @MainActor
-    private func restorePasteboard(_ snapshot: PasteboardSnapshot) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        guard !snapshot.isEmpty else { return }
-        XCTAssertTrue(pasteboard.writeObjects(snapshot.map { values in
-            let item = NSPasteboardItem()
-            for (type, data) in values { item.setData(data, forType: type) }
-            return item
-        }))
     }
 
     @MainActor

@@ -5,6 +5,7 @@
 //  Created by luca on 16.10.2025.
 //
 
+import AppKit
 import XCTest
 
 class GhosttyCustomConfigCase: XCTestCase {
@@ -95,5 +96,41 @@ class GhosttyCustomConfigCase: XCTestCase {
         app.launchEnvironment["GHOSTTY_CONFIG_PATH"] = configFile.path
         app.launchEnvironment["GHOSTTY_USER_DEFAULTS_SUITE"] = defaultsSuite
         return app
+    }
+
+    // Touch the system pasteboard only after launching the test application.
+    // An activation timeout can terminate the runner before defer executes.
+    typealias PasteboardSnapshot = [[(NSPasteboard.PasteboardType, Data)]]
+
+    @MainActor
+    func savePasteboard() -> PasteboardSnapshot {
+        NSPasteboard.general.pasteboardItems?.map { item in
+            item.types.compactMap { type in
+                item.data(forType: type).map { (type, $0) }
+            }
+        } ?? []
+    }
+
+    @MainActor
+    func restorePasteboard(_ snapshot: PasteboardSnapshot) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard !snapshot.isEmpty else { return }
+        XCTAssertTrue(pasteboard.writeObjects(snapshot.map { values in
+            let item = NSPasteboardItem()
+            for (type, data) in values { item.setData(data, forType: type) }
+            return item
+        }))
+    }
+
+    /// Paste exact command bytes regardless of the host's input source.
+    @MainActor
+    func pasteText(_ value: String, into element: XCUIElement) {
+        let originalItems = savePasteboard()
+        defer { restorePasteboard(originalItems) }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString(value, forType: .string))
+        element.typeKey("v", modifierFlags: .command)
     }
 }

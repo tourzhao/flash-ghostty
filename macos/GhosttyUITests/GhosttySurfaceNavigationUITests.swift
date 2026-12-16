@@ -388,25 +388,7 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
     private func runShellCommand(_ command: String, into terminal: XCUIElement, app: XCUIApplication) {
         XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
         terminal.click()
-        let pasteboard = NSPasteboard.general
-        let originalItems = pasteboard.pasteboardItems?.map { item in
-            item.types.compactMap { type in
-                item.data(forType: type).map { (type, $0) }
-            }
-        }
-        defer {
-            pasteboard.clearContents()
-            if let originalItems {
-                pasteboard.writeObjects(originalItems.map { values in
-                    let item = NSPasteboardItem()
-                    for (type, data) in values { item.setData(data, forType: type) }
-                    return item
-                })
-            }
-        }
-        pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.setString(command, forType: .string))
-        terminal.typeKey("v", modifierFlags: .command)
+        pasteText(command, into: terminal)
         terminal.typeKey(.return, modifierFlags: [])
     }
 

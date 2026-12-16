@@ -381,34 +381,6 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
         )
     }
 
-    /// Paste exact shell bytes so the host's input source cannot compose them.
-    @MainActor
-    private func pasteText(_ value: String, into element: XCUIElement) {
-        let pasteboard = NSPasteboard.general
-        let originalItems = pasteboard.pasteboardItems?.map { item in
-            item.types.compactMap { type in
-                item.data(forType: type).map { (type, $0) }
-            }
-        }
-        defer {
-            pasteboard.clearContents()
-            if let originalItems {
-                let restoredItems = originalItems.map { values in
-                    let item = NSPasteboardItem()
-                    for (type, data) in values {
-                        item.setData(data, forType: type)
-                    }
-                    return item
-                }
-                pasteboard.writeObjects(restoredItems)
-            }
-        }
-
-        pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.setString(value, forType: .string))
-        element.typeKey("v", modifierFlags: .command)
-    }
-
     @MainActor
     private func openCloseWindowReview(in app: XCUIApplication) {
         app.menuBars.menuBarItems["File"].click()

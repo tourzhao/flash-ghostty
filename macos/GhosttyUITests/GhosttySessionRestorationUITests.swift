@@ -936,36 +936,6 @@ final class GhosttySessionRestorationUITests: GhosttyCustomConfigCase {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
-    /// XCUI's `typeText` routes through the developer's active input source.
-    /// That can turn a shell command into composed CJK text. Paste exact bytes
-    /// for terminal commands, then restore every materialized pasteboard type.
-    @MainActor
-    private func pasteText(_ value: String, into element: XCUIElement) {
-        let pasteboard = NSPasteboard.general
-        let originalItems = pasteboard.pasteboardItems?.map { item in
-            item.types.compactMap { type in
-                item.data(forType: type).map { (type, $0) }
-            }
-        }
-        defer {
-            pasteboard.clearContents()
-            if let originalItems {
-                let restoredItems = originalItems.map { values in
-                    let item = NSPasteboardItem()
-                    for (type, data) in values {
-                        item.setData(data, forType: type)
-                    }
-                    return item
-                }
-                pasteboard.writeObjects(restoredItems)
-            }
-        }
-
-        pasteboard.clearContents()
-        XCTAssertTrue(pasteboard.setString(value, forType: .string))
-        element.typeKey("v", modifierFlags: .command)
-    }
-
     private func selectedFileTypeIdentifier(_ fileExtension: String) -> String {
         "terminal-file-sidebar.type-filter.selected.extension:\(fileExtension)"
     }
