@@ -599,13 +599,11 @@ extension Ghostty {
             // Update our core surface
             ghostty_surface_set_size(surface, width, height)
 
-            // Update our cached size metrics
+            // Publish grid changes outside the SwiftUI layout pass. The
+            // renderer above still receives the full backing dimensions.
             let size = ghostty_surface_size(surface)
-            DispatchQueue.main.async {
-                // DispatchQueue required since this may be called by SwiftUI off
-                // the main thread and Published changes need to be on the main
-                // thread. This caused a crash on macOS <= 14.
-                self.surfaceSize = size
+            DispatchQueue.main.async { [weak self] in
+                self?.grid.update(size)
             }
         }
 

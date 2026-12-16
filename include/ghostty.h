@@ -555,6 +555,11 @@ typedef enum {
   GHOSTTY_SURFACE_BOOKMARK_VALID = 2,
 } ghostty_surface_bookmark_state_e;
 
+typedef struct {
+  uint64_t id;
+  ghostty_surface_bookmark_state_e state;
+} ghostty_surface_bookmark_status_s;
+
 // Config types
 
 // config.Path
@@ -1233,6 +1238,10 @@ GHOSTTY_API uint64_t ghostty_surface_bookmark_create(ghostty_surface_t);
 // The optional row output is written for VALID and INACTIVE results.
 GHOSTTY_API ghostty_surface_bookmark_state_e ghostty_surface_bookmark_resolve(
     ghostty_surface_t, uint64_t, uint64_t*);
+// Fill the state of each supplied ID in place under one lock, without
+// computing row numbers. INVALID handles are released during the refresh.
+GHOSTTY_API void ghostty_surface_bookmark_refresh(
+    ghostty_surface_t, ghostty_surface_bookmark_status_s*, size_t);
 GHOSTTY_API bool ghostty_surface_bookmark_scroll(ghostty_surface_t, uint64_t);
 // Releasing an unknown or previously released ID is a safe no-op.
 GHOSTTY_API void ghostty_surface_bookmark_release(ghostty_surface_t, uint64_t);

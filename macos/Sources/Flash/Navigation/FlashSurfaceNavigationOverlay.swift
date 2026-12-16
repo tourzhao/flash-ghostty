@@ -11,8 +11,11 @@ import SwiftUI
 struct FlashSurfaceNavigationOverlay: View {
     let surfaceView: Ghostty.SurfaceView
 
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
     @ObservedObject private var navigationModel: FlashSurfaceNavigationModel
     @State private var isScrollToBottomHovered = false
+    @State private var isNearPinControl = false
     @State private var isAddPinHovered = false
     @State private var hoveredPinNumber: Int?
     @State private var hoveredBlock: ghostty_command_block_s?
@@ -32,20 +35,31 @@ struct FlashSurfaceNavigationOverlay: View {
             if let block = hoveredBlock, canShowActions {
                 blockControls(block)
             }
-            scrollToBottomControl
-            pinRail
+            if navigationModel.presentation.isScrollToBottomEnabled {
+                scrollToBottomControl
+            }
+            if showsAddPin || !navigationModel.pins.isEmpty {
+                pinRail
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             updatePresentation(from: surfaceView.scrollbar)
-            updateGridSize(from: surfaceView.surfaceSize)
         }
         .onReceive(scrollbarPublisher) { scrollbar in
             handleScrollbarUpdate(scrollbar)
             if hoveredBlock != nil { hoveredBlock = nil }
         }
-        .onReceive(gridSizePublisher) { gridSize in
+        .onReceive(surfaceView.grid.$size.compactMap { $0 }) { gridSize in
             if navigationModel.updateGridSize(gridSize) { hoveredBlock = nil }
+        }
+        // Reuse the terminal's pointer tracking instead of placing a transparent
+        // hit target over text. Only crossing the corner updates SwiftUI state.
+        .onReceive(surfaceView.mouseLocationPublisher.combineLatest(surfaceView.$cursorVisible)) { point, visible in
+            let near = visible && FlashSurfaceNavigationPolicy.isNearPinControl(point, in: surfaceView.bounds)
+                && NSEvent.pressedMouseButtons == 0
+            if near != isNearPinControl { isNearPinControl = near }
+            if !visible && isAddPinHovered { isAddPinHovered = false }
         }
         .onReceive(surfaceView.mouseLocationPublisher
             .throttle(for: .milliseconds(60), scheduler: DispatchQueue.main, latest: true)
@@ -138,17 +152,6 @@ struct FlashSurfaceNavigationOverlay: View {
             .eraseToAnyPublisher()
     }
 
-    private var gridSizePublisher: AnyPublisher<FlashSurfaceGridSize, Never> {
-        surfaceView.$surfaceSize
-            .compactMap { $0 }
-            .map { size in
-                FlashSurfaceGridSize(columns: size.columns, rows: size.rows)
-            }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .eraseToAnyPublisher()
-    }
-
     private var scrollToBottomControl: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
@@ -163,6 +166,11 @@ struct FlashSurfaceNavigationOverlay: View {
         .padding(.bottom, 12)
     }
 
+    private var showsAddPin: Bool {
+        isNearPinControl || isAddPinHovered || voiceOverEnabled ||
+            switchControlEnabled || NSApplication.shared.isFullKeyboardAccessEnabled
+    }
+
     private var pinRail: some View {
         HStack(alignment: .top, spacing: 0) {
             Spacer(minLength: 0)
@@ -173,17 +181,23 @@ struct FlashSurfaceNavigationOverlay: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     pinControls
                 }
+                .frame(width: 28)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .padding(.trailing, 12)
         .padding(.top, 12)
-        .padding(.bottom, 56)
+        .padding(.bottom, navigationModel.presentation.isScrollToBottomEnabled ? 56 : 12)
     }
 
     private var pinControls: some View {
         VStack(spacing: 4) {
-            addPinButton
+            if showsAddPin {
+                addPinButton
+            } else {
+                // Keep saved pins stationary as the pointer approaches them.
+                Spacer().frame(width: 28, height: 28)
+            }
 
             ForEach(navigationModel.pins) { pin in
                 pinButton(pin)
@@ -201,9 +215,8 @@ struct FlashSurfaceNavigationOverlay: View {
         .buttonStyle(.plain)
         .foregroundStyle(isScrollToBottomHovered ? FlashTheme.text : FlashTheme.secondaryText)
         .background(controlBackground(isHovered: isScrollToBottomHovered))
-        .disabled(!isScrollToBottomEnabled)
-        .opacity(isScrollToBottomEnabled ? 1 : 0.48)
         .onHover { isScrollToBottomHovered = $0 }
+        .onDisappear { isScrollToBottomHovered = false }
         .backport.pointerStyle(.link)
         .help("Scroll to Bottom")
         .accessibilityIdentifier(
@@ -226,6 +239,7 @@ struct FlashSurfaceNavigationOverlay: View {
         .disabled(!isPinningAvailable || !navigationModel.canAddPin)
         .opacity(isPinningAvailable && navigationModel.canAddPin ? 1 : 0.48)
         .onHover { isAddPinHovered = $0 }
+        .onDisappear { isAddPinHovered = false }
         .backport.pointerStyle(.link)
         .help(addPinHelp)
         .accessibilityIdentifier(
@@ -339,19 +353,8 @@ struct FlashSurfaceNavigationOverlay: View {
         navigationModel.setSnapshot(snapshot(from: scrollbar))
     }
 
-    private var isScrollToBottomEnabled: Bool {
-        navigationModel.presentation.isScrollToBottomEnabled
-    }
-
     private var isPinningAvailable: Bool {
         navigationModel.presentation.isPinningAvailable
-    }
-
-    private func updateGridSize(from size: ghostty_surface_size_s?) {
-        guard let size else { return }
-        navigationModel.updateGridSize(
-            FlashSurfaceGridSize(columns: size.columns, rows: size.rows)
-        )
     }
 
     private func handleScrollbarUpdate(_ scrollbar: Ghostty.Action.Scrollbar) {

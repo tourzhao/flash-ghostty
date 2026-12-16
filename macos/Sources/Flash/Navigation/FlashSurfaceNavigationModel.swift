@@ -39,11 +39,22 @@ enum FlashSurfaceBookmarkResolution: Equatable {
     case invalid
 }
 
+enum FlashSurfaceBookmarkStatus {
+    case valid
+    case inactive
+    case invalid
+}
+
 /// Weakly held by the UI so navigation cannot extend the terminal's lifetime.
 @MainActor
 protocol FlashSurfaceBookmarkSource: AnyObject {
     func createBookmark() -> UInt64
     func resolveBookmark(_ bookmarkID: UInt64) -> FlashSurfaceBookmarkResolution
+    /// Report each status without resolving rows. The source retires invalid handles.
+    func refreshBookmarks(
+        _ pins: [FlashSurfacePin],
+        update: (FlashSurfacePin, FlashSurfaceBookmarkStatus) -> Void
+    )
     func scrollToBookmark(_ bookmarkID: UInt64) -> Bool
     func releaseBookmark(_ bookmarkID: UInt64)
 }
@@ -109,11 +120,6 @@ struct FlashSurfacePinState: Equatable {
     }
 }
 
-struct FlashSurfaceGridSize: Equatable {
-    let columns: UInt16
-    let rows: UInt16
-}
-
 struct FlashSurfaceHistoryShape: Equatable {
     let total: UInt64
     let length: UInt64
@@ -143,6 +149,13 @@ struct FlashSurfaceNavigationSnapshot: Equatable {
 }
 
 enum FlashSurfaceNavigationPolicy {
+    /// AppKit surface coordinates have their origin at the bottom left.
+    /// Allow a little room to approach the 28 pt button inset by 12 pt.
+    static func isNearPinControl(_ point: CGPoint?, in bounds: CGRect) -> Bool {
+        guard let point, bounds.contains(point) else { return false }
+        return bounds.maxX - point.x <= 72 && bounds.maxY - point.y <= 72
+    }
+
     static func isScrollToBottomEnabled(
         total: UInt64,
         offset: UInt64,
@@ -180,7 +193,7 @@ final class FlashSurfaceNavigationModel: ObservableObject {
 
     private weak var bookmarkSource: (any FlashSurfaceBookmarkSource)?
     private let scheduleFrame: FrameScheduler
-    private var gridSize: FlashSurfaceGridSize?
+    private var gridSize: Ghostty.SurfaceGrid.Size?
     private var pendingSnapshot: FlashSurfaceNavigationSnapshot?
     private var isFrameDrainScheduled = false
     private(set) var latestSnapshot = FlashSurfaceNavigationSnapshot.empty
@@ -206,9 +219,14 @@ final class FlashSurfaceNavigationModel: ObservableObject {
         bookmarkSource = source
     }
 
-    /// One event-triggered drain publishes the newest geometry and resolves
-    /// at most five bookmarks. Idle surfaces install no recurring timer.
+    /// Only changes to the controls or a possible pin invalidation need a
+    /// scheduled update. A new sample supersedes any pending transition.
     func enqueue(_ snapshot: FlashSurfaceNavigationSnapshot) {
+        if pins.isEmpty, presentation == snapshot.presentation {
+            pendingSnapshot = nil
+            latestSnapshot = snapshot
+            return
+        }
         pendingSnapshot = snapshot
         guard !isFrameDrainScheduled else { return }
         isFrameDrainScheduled = true
@@ -280,15 +298,14 @@ final class FlashSurfaceNavigationModel: ObservableObject {
             return
         }
         var nextState = pinState
-        for pin in pins {
-            switch bookmarkSource.resolveBookmark(pin.bookmarkID) {
+        bookmarkSource.refreshBookmarks(pins) { pin, status in
+            switch status {
             case .valid:
                 nextState.setAvailable(true, number: pin.number)
             case .inactive:
                 nextState.setAvailable(false, number: pin.number)
             case .invalid:
                 nextState.remove(number: pin.number)
-                bookmarkSource.releaseBookmark(pin.bookmarkID)
             }
         }
         if nextState != pinState { pinState = nextState }
@@ -319,7 +336,7 @@ final class FlashSurfaceNavigationModel: ObservableObject {
     }
 
     @discardableResult
-    func updateGridSize(_ nextSize: FlashSurfaceGridSize) -> Bool {
+    func updateGridSize(_ nextSize: Ghostty.SurfaceGrid.Size) -> Bool {
         guard gridSize != nextSize else { return false }
         gridSize = nextSize
         refreshPins()

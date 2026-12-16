@@ -59,16 +59,13 @@ extension Ghostty {
                         }
 
                     // If our geo size changed then we show the resize overlay as configured.
-                    if let surfaceSize = surfaceView.surfaceSize {
-                        SurfaceResizeOverlay(
-                            geoSize: geo.size,
-                            size: surfaceSize,
-                            overlay: ghostty.config.resizeOverlay,
-                            position: ghostty.config.resizeOverlayPosition,
-                            duration: ghostty.config.resizeOverlayDuration,
-                            focusInstant: surfaceView.focusInstant)
-
-                    }
+                    SurfaceResizeOverlay(
+                        geoSize: geo.size,
+                        grid: surfaceView.grid,
+                        overlay: ghostty.config.resizeOverlay,
+                        position: ghostty.config.resizeOverlayPosition,
+                        duration: ghostty.config.resizeOverlayDuration,
+                        focusInstant: surfaceView.focusInstant)
                 }
                 .ghosttySurfaceView(surfaceView)
 
@@ -226,7 +223,7 @@ extension Ghostty {
     // size during a resize operation.
     struct SurfaceResizeOverlay: View {
         let geoSize: CGSize
-        let size: ghostty_surface_size_s
+        @ObservedObject var grid: SurfaceGrid
         let overlay: Ghostty.Config.ResizeOverlay
         let position: Ghostty.Config.ResizeOverlayPosition
         let duration: UInt
@@ -275,6 +272,12 @@ extension Ghostty {
         }
 
         var body: some View {
+            if let size = grid.size {
+                resizeLabel(size)
+            }
+        }
+
+        private func resizeLabel(_ size: SurfaceGrid.Size) -> some View {
             VStack {
                 if !position.top() {
                     Spacer()

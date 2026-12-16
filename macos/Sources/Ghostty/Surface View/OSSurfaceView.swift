@@ -4,6 +4,23 @@ import GhosttyKit
 import SwiftUI
 
 extension Ghostty {
+    /// Only the resize label and navigation overlay depend on the grid.
+    /// A pixel resize still reaches the renderer even within the same cell.
+    @MainActor
+    final class SurfaceGrid: ObservableObject {
+        struct Size: Equatable, Sendable {
+            let columns: UInt16
+            let rows: UInt16
+        }
+
+        @Published private(set) var size: Size?
+
+        func update(_ metrics: ghostty_surface_size_s) {
+            let next = Size(columns: metrics.columns, rows: metrics.rows)
+            if size != next { size = next }
+        }
+    }
+
     class OSSurfaceView: NSView, ObservableObject {
         typealias ID = UUID
 
@@ -74,9 +91,7 @@ extension Ghostty {
         // on supported platforms.
         @Published var focusInstant: ContinuousClock.Instant?
 
-        // Returns sizing information for the surface. This is the raw C
-        // structure because I'm lazy.
-        @Published var surfaceSize: ghostty_surface_size_s?
+        let grid = SurfaceGrid()
 
         /// True when the surface is in readonly mode.
         @Published private(set) var readonly: Bool = false

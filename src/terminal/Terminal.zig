@@ -513,6 +513,12 @@ pub const BookmarkSet = struct {
         row: usize = 0,
     };
 
+    /// Matches ghostty_surface_bookmark_status_s in ghostty.h.
+    pub const Status = extern struct {
+        id: u64,
+        state: State = .invalid,
+    };
+
     const Entry = struct {
         id: u64,
         screen: ScreenSet.Key,
@@ -542,7 +548,7 @@ pub const BookmarkSet = struct {
         var free_slot: ?*?Entry = null;
         for (&self.slots) |*slot| {
             if (slot.*) |entry| {
-                if (resolveEntry(t, entry).state != .invalid) continue;
+                if (liveScreen(t, entry) != null) continue;
                 releaseEntry(t, entry);
                 slot.* = null;
             }
@@ -571,6 +577,20 @@ pub const BookmarkSet = struct {
     pub fn resolve(self: *const BookmarkSet, t: *Terminal, id: u64) Resolution {
         const entry = self.find(id) orelse return .{ .state = .invalid };
         return resolveEntry(t, entry);
+    }
+
+    /// Tracked pins follow their pages. Only resolving a row needs to walk
+    /// the scrollback list. Retire invalid handles in this same locked pass.
+    pub fn refresh(self: *BookmarkSet, t: *Terminal, statuses: []Status) void {
+        for (statuses) |*status| {
+            status.state = .invalid;
+            const entry = self.find(status.id) orelse continue;
+            if (liveScreen(t, entry) == null) {
+                self.release(t, entry.id);
+                continue;
+            }
+            status.state = if (t.screens.active_key == entry.screen) .valid else .inactive;
+        }
     }
 
     pub fn scroll(self: *const BookmarkSet, t: *Terminal, id: u64) bool {
@@ -609,9 +629,14 @@ pub const BookmarkSet = struct {
         return t.screens.get(entry.screen);
     }
 
+    fn liveScreen(t: *Terminal, entry: Entry) ?*Screen {
+        // Check storage ownership before dereferencing a possibly retired pin.
+        const screen = owningScreen(t, entry) orelse return null;
+        return if (entry.pin.garbage) null else screen;
+    }
+
     fn resolveEntry(t: *Terminal, entry: Entry) Resolution {
-        const screen = owningScreen(t, entry) orelse return .{ .state = .invalid };
-        if (entry.pin.garbage) return .{ .state = .invalid };
+        const screen = liveScreen(t, entry) orelse return .{ .state = .invalid };
         const pt = screen.pages.pointFromPin(.screen, entry.pin.*) orelse
             return .{ .state = .invalid };
         return .{
@@ -4556,6 +4581,38 @@ test "Terminal bookmarks capture live viewport and release bounded nonreused han
     try testing.expectEqual(initial_pins, t.screens.active.pages.countTrackedPins());
 }
 
+test "Terminal bookmarks refresh mixed handles without losing inactive content" {
+    var t = try init(testing.io, testing.allocator, .{ .cols = 8, .rows = 3 });
+    defer t.deinit(testing.allocator);
+    var bookmarks: BookmarkSet = .{};
+    defer bookmarks.deinit(&t);
+    const primary = try bookmarks.create(&t);
+    _ = try t.switchScreen(.alternate);
+    const alternate = try bookmarks.create(&t);
+    var statuses = [_]BookmarkSet.Status{
+        .{ .id = alternate },
+        .{ .id = 0, .state = .valid },
+        .{ .id = primary },
+    };
+    bookmarks.refresh(&t, &statuses);
+    try testing.expectEqual(BookmarkSet.State.valid, statuses[0].state);
+    try testing.expectEqual(BookmarkSet.State.invalid, statuses[1].state);
+    try testing.expectEqual(BookmarkSet.State.inactive, statuses[2].state);
+    _ = try t.switchScreen(.primary);
+    t.screens.remove(testing.allocator, .alternate);
+    _ = try t.switchScreen(.alternate);
+    bookmarks.refresh(&t, &statuses);
+    try testing.expectEqual(BookmarkSet.State.invalid, statuses[0].state);
+    try testing.expect(bookmarks.find(alternate) == null);
+    const replacement = try bookmarks.create(&t);
+    _ = try t.switchScreen(.primary);
+    bookmarks.refresh(&t, &statuses);
+    try testing.expectEqual(BookmarkSet.State.invalid, statuses[0].state);
+    try testing.expectEqual(BookmarkSet.State.valid, statuses[2].state);
+    try testing.expectEqual(BookmarkSet.State.inactive, bookmarks.resolve(&t, replacement).state);
+    try testing.expect(bookmarks.scroll(&t, primary));
+}
+
 test "Terminal bookmarks follow column reflow then expire only the deleted anchor" {
     var t = try init(testing.io, testing.allocator, .{
         .cols = 8,
@@ -4575,6 +4632,10 @@ test "Terminal bookmarks follow column reflow then expire only the deleted ancho
     const resolution = bookmarks.resolve(&t, deleted);
     try testing.expectEqual(BookmarkSet.State.valid, resolution.state);
     try testing.expectEqual(@as(usize, 2), resolution.row);
+    var statuses = [_]BookmarkSet.Status{ .{ .id = retained }, .{ .id = deleted } };
+    bookmarks.refresh(&t, &statuses);
+    try testing.expectEqual(BookmarkSet.State.valid, statuses[0].state);
+    try testing.expectEqual(BookmarkSet.State.valid, statuses[1].state);
     const cell = t.screens.active.pages.getCell(.{ .screen = .{
         .y = @intCast(resolution.row),
     } }).?.cell;
@@ -4591,6 +4652,12 @@ test "Terminal bookmarks follow column reflow then expire only the deleted ancho
     t.screens.active.cursorReload();
     try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, deleted).state);
     try testing.expectEqual(BookmarkSet.State.valid, bookmarks.resolve(&t, retained).state);
+    const tracked_before = t.screens.active.pages.countTrackedPins();
+    bookmarks.refresh(&t, &statuses);
+    try testing.expectEqual(BookmarkSet.State.valid, statuses[0].state);
+    try testing.expectEqual(BookmarkSet.State.invalid, statuses[1].state);
+    try testing.expect(bookmarks.find(deleted) == null);
+    try testing.expectEqual(tracked_before - 1, t.screens.active.pages.countTrackedPins());
     try testing.expect(bookmarks.scroll(&t, retained));
 }
 
@@ -4700,8 +4767,38 @@ test "Terminal bookmarks follow full width line movement and expire displaced ro
     try testing.expect(!before_delete.eql(t.scrollbar()));
     try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, first).state);
     const live = try bookmarks.create(&t);
+    const before_scroll = t.scrollbar();
     try t.screens.active.cursorScrollRegionUp(1);
+    try testing.expectEqual(before_scroll.content_generation +% 1, t.scrollbar().content_generation);
     try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, live).state);
+}
+
+test "Terminal bookmarks notify once when a line feed retires pins without scrollback" {
+    for ([_]bool{ false, true }) |alternate| {
+        var t = try init(testing.io, testing.allocator, .{
+            .cols = 10,
+            .rows = 3,
+            .max_scrollback_bytes = if (alternate) 10_000 else 0,
+        });
+        defer t.deinit(testing.allocator);
+        var bookmarks: BookmarkSet = .{};
+        defer bookmarks.deinit(&t);
+        var stream = t.vtStream();
+        defer stream.deinit();
+        if (alternate) stream.nextSlice("\x1b[?1049h");
+        stream.nextSlice("A\r\nB\r\nC");
+        const first = try bookmarks.create(&t);
+        const second = try bookmarks.create(&t);
+        const before = t.scrollbar();
+        stream.nextSlice("\r\nD");
+        try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, first).state);
+        try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, second).state);
+        const after = t.scrollbar();
+        try testing.expectEqual(before.content_generation +% 1, after.content_generation);
+        try testing.expect(!before.eql(after));
+        stream.nextSlice("\r\nE");
+        try testing.expect(after.eql(t.scrollbar()));
+    }
 }
 
 test "Terminal bookmarks follow window shift below a cursor" {
@@ -4752,7 +4849,9 @@ test "Terminal bookmarks expire bounded deletion and sole page erase targets" {
 
     t.fullReset();
     const live = try bookmarks.create(&t);
+    const generation = t.scrollbar().content_generation;
     t.screens.active.eraseActive(t.rows - 1);
+    try testing.expectEqual(generation +% 1, t.scrollbar().content_generation);
     try testing.expectEqual(BookmarkSet.State.invalid, bookmarks.resolve(&t, live).state);
 }
 

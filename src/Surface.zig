@@ -4927,6 +4927,12 @@ pub fn bookmarkResolve(self: *Surface, id: u64) terminal.Terminal.BookmarkSet.Re
     return self.bookmarks.resolve(self.renderer_state.terminal, id);
 }
 
+pub fn bookmarkRefresh(self: *Surface, statuses: []terminal.Terminal.BookmarkSet.Status) void {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    self.bookmarks.refresh(self.renderer_state.terminal, statuses);
+}
+
 pub fn bookmarkScroll(self: *Surface, id: u64) !bool {
     const did_scroll = did_scroll: {
         self.renderer_state.mutex.lockUncancelable(global.io());

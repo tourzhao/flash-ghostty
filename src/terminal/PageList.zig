@@ -5226,7 +5226,7 @@ pub fn eraseRow(
 ) !void {
     defer self.assertIntegrity();
     const pn = self.pin(pt).?;
-    self.invalidateContentPins(pn.node, pn.y, pn.y + 1);
+    const expired = self.expireContentPins(pn.node, pn.y, pn.y + 1);
 
     // A viewport at or above the deleted row does not move up one absolute
     // row. Its pin is still valid, but fixupViewport's prefix-removal shortcut
@@ -5238,7 +5238,7 @@ pub fn eraseRow(
 
     // Removing a history row shifts the absolute identity of every row below
     // it while leaving scrollbar geometry unchanged.
-    if (pt == .history) self.advanceContentGeneration();
+    if (expired or pt == .history) self.advanceContentGeneration();
 
     var node = pn.node;
     var page = node.page();
@@ -5359,11 +5359,11 @@ pub fn eraseRowBounded(
     // this function are for where it differs from eraseRow.
 
     const pn = self.pin(pt).?;
-    self.invalidateContentPins(pn.node, pn.y, pn.y + 1);
+    const expired = self.expireContentPins(pn.node, pn.y, pn.y + 1);
 
     // A bounded history shift can still replace the content addressed by a
     // saved absolute row, even though total and viewport length do not move.
-    if (pt == .history) self.advanceContentGeneration();
+    if (expired or pt == .history) self.advanceContentGeneration();
 
     var node: *List.Node = pn.node;
     var page = node.page();
@@ -5607,9 +5607,10 @@ fn eraseRows(
     // A pageIterator iterates one page at a time from the back forward.
     // "back" here is in terms of scrollback, but actually the front of the
     // linked list.
+    var expired = false;
     var it = self.pageIterator(.right_down, tl_pt, bl_pt);
     while (it.next()) |chunk| {
-        self.invalidateContentPins(chunk.node, chunk.start, chunk.end);
+        if (self.expireContentPins(chunk.node, chunk.start, chunk.end)) expired = true;
         // If the chunk is a full page, deinit thit page and remove it from
         // the linked list.
         if (chunk.fullPage()) {
@@ -5687,7 +5688,7 @@ fn eraseRows(
 
     // eraseHistory always removes a prefix. All retained rows after it move
     // to new absolute offsets, so invalidate saved scrollbar row identities.
-    if (erased > 0 and tl_pt == .history) {
+    if (expired or (erased > 0 and tl_pt == .history)) {
         self.advanceContentGeneration();
     }
 
@@ -5751,11 +5752,20 @@ pub fn invalidateContentPins(
     start: usize,
     end: usize,
 ) void {
+    if (self.expireContentPins(node, start, end)) self.advanceContentGeneration();
+}
+
+/// Batch callers combine this signal with any history identity change so
+/// that one deletion wakes scrollbar observers at most once.
+fn expireContentPins(self: *PageList, node: *List.Node, start: usize, end: usize) bool {
+    var expired = false;
     for (self.tracked_pins.keys()) |p| {
-        if (p == self.viewport_pin or !p.invalidate_on_delete or
+        if (p == self.viewport_pin or !p.invalidate_on_delete or p.garbage or
             p.node != node or p.y < start or p.y >= end) continue;
         p.garbage = true;
+        expired = true;
     }
+    return expired;
 }
 
 /// Follow complete rows moved within a scrolling region, expiring only the

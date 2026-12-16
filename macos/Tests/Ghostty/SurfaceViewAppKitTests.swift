@@ -6,6 +6,46 @@ import Testing
 
 struct SurfaceViewAppKitTests {
     @MainActor
+    @Test func pixelResizesOnlyPublishGridTransitionsToTheOverlays() {
+        let view = Ghostty.OSSurfaceView(id: nil, frame: .zero)
+        var invalidations = 0
+        var sizes: [Ghostty.SurfaceGrid.Size] = []
+        let observer = view.objectWillChange.sink { invalidations += 1 }
+        let labels = view.grid.$size.compactMap { $0 }.sink { sizes.append($0) }
+        defer {
+            observer.cancel()
+            labels.cancel()
+        }
+
+        var metrics = ghostty_surface_size_s(
+            columns: 80, rows: 24, width_px: 960, height_px: 576,
+            cell_width_px: 12, cell_height_px: 24
+        )
+        for pixel in 960..<972 {
+            metrics.width_px = UInt32(pixel)
+            view.grid.update(metrics)
+        }
+        metrics.width_px = 972
+        metrics.columns = 81
+        view.grid.update(metrics)
+        // A font change can alter the grid without a pixel resize.
+        metrics.cell_height_px = 18
+        metrics.rows = 32
+        view.grid.update(metrics)
+        #expect(sizes == [
+            .init(columns: 80, rows: 24),
+            .init(columns: 81, rows: 24),
+            .init(columns: 81, rows: 32),
+        ])
+        #expect(invalidations == 0)
+
+        var replay: Ghostty.SurfaceGrid.Size?
+        let late = view.grid.$size.first().sink { replay = $0 }
+        #expect(replay == sizes.last)
+        late.cancel()
+    }
+
+    @MainActor
     @Test func pointerSamplesOnlyNotifyInterestedOverlays() {
         let view = Ghostty.OSSurfaceView(id: nil, frame: .zero)
         var invalidations = 0

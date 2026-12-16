@@ -289,6 +289,29 @@ extension Ghostty.Surface: FlashSurfaceBookmarkSource {
     }
 
     @MainActor
+    func refreshBookmarks(
+        _ pins: [FlashSurfacePin],
+        update: (FlashSurfacePin, FlashSurfaceBookmarkStatus) -> Void
+    ) {
+        guard !pins.isEmpty else { return }
+        withUnsafeTemporaryAllocation(of: ghostty_surface_bookmark_status_s.self, capacity: pins.count) { statuses in
+            statuses.initialize(repeating: .init())
+            defer { statuses.deinitialize() }
+            for (index, pin) in pins.enumerated() {
+                statuses[index].id = pin.bookmarkID
+            }
+            ghostty_surface_bookmark_refresh(surface, statuses.baseAddress, statuses.count)
+            for (index, pin) in pins.enumerated() {
+                switch statuses[index].state {
+                case GHOSTTY_SURFACE_BOOKMARK_VALID: update(pin, .valid)
+                case GHOSTTY_SURFACE_BOOKMARK_INACTIVE: update(pin, .inactive)
+                default: update(pin, .invalid)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func scrollToBookmark(_ bookmarkID: UInt64) -> Bool {
         ghostty_surface_bookmark_scroll(surface, bookmarkID)
     }

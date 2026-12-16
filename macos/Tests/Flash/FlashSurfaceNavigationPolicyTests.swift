@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Ghostty
 
@@ -12,6 +13,7 @@ struct FlashSurfaceNavigationPolicyTests {
         var resolutions: [UInt64: FlashSurfaceBookmarkResolution] = [:]
         var createCount = 0
         var resolveCount = 0
+        var refreshCount = 0
         var scrollCount = 0
         var released: [UInt64] = []
 
@@ -27,6 +29,22 @@ struct FlashSurfaceNavigationPolicyTests {
         func resolveBookmark(_ bookmarkID: UInt64) -> FlashSurfaceBookmarkResolution {
             resolveCount += 1
             return resolutions[bookmarkID] ?? .invalid
+        }
+
+        func refreshBookmarks(
+            _ pins: [FlashSurfacePin],
+            update: (FlashSurfacePin, FlashSurfaceBookmarkStatus) -> Void
+        ) {
+            refreshCount += 1
+            for pin in pins {
+                switch resolutions[pin.bookmarkID] ?? .invalid {
+                case .valid: update(pin, .valid)
+                case .inactive: update(pin, .inactive)
+                case .invalid:
+                    releaseBookmark(pin.bookmarkID)
+                    update(pin, .invalid)
+                }
+            }
         }
 
         func scrollToBookmark(_ bookmarkID: UInt64) -> Bool {
@@ -51,6 +69,18 @@ struct FlashSurfaceNavigationPolicyTests {
             history: FlashSurfaceHistoryShape(total: total, length: length),
             offset: offset
         )
+    }
+
+    @Test func pinRevealIsLimitedToTheTopRightOfItsOwnPane() {
+        let bounds = CGRect(x: 10, y: 20, width: 600, height: 400)
+        let near = FlashSurfaceNavigationPolicy.isNearPinControl
+        #expect(near(CGPoint(x: 584, y: 394), bounds))
+        #expect(near(CGPoint(x: 550, y: 360), bounds))
+        #expect(!near(CGPoint(x: 590, y: 40), bounds))
+        #expect(!near(CGPoint(x: 40, y: 390), bounds))
+        #expect(!near(CGPoint(x: 612, y: 390), bounds))
+        #expect(!near(CGPoint(x: 590, y: 423), bounds))
+        #expect(!near(nil, bounds))
     }
 
     @Test func navigationActionEncodesCoreBindingName() {
@@ -159,54 +189,125 @@ struct FlashSurfaceNavigationPolicyTests {
         #expect(drains.isEmpty)
     }
 
-    @Test @MainActor func pinlessGeometryBurstDoesNotQueryTheCore() {
+    @Test @MainActor func pinlessGeometryBurstDoesNotQueryTheCore() throws {
         let source = BookmarkSource()
         var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
         let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
         for offset in 0..<10_000 {
             model.enqueue(snapshot(total: 20_000, offset: UInt64(offset)))
         }
-        #expect(drains.count == 1)
+        try #require(drains.count == 1)
         #expect(source.resolveCount == 0)
         drains.removeFirst()()
         #expect(model.latestSnapshot.offset == 9_999)
         #expect(source.resolveCount == 0)
+        #expect(source.refreshCount == 0)
         #expect(drains.isEmpty)
     }
 
-    @Test @MainActor func scrollbarBurstValidatesPinsOnlyOncePerFrame() {
+    @Test @MainActor func pinlessOutputAtBottomNeedsNoFrameUntilControlsChange() throws {
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        let model = FlashSurfaceNavigationModel { drains.append($0) }
+        model.setSnapshot(snapshot(total: 24, offset: 0))
+        for offset in 1...10_000 {
+            model.enqueue(snapshot(total: UInt64(offset + 24), offset: UInt64(offset)))
+        }
+        #expect(drains.isEmpty)
+        #expect(model.latestSnapshot.offset == 10_000)
+
+        model.enqueue(snapshot(total: 10_024, offset: 100))
+        try #require(drains.count == 1)
+        // The viewport returned to the bottom before the pending frame.
+        model.enqueue(snapshot(total: 10_025, offset: 10_001))
+        drains.removeFirst()()
+        #expect(model.latestSnapshot.offset == 10_001)
+        #expect(!model.presentation.isScrollToBottomEnabled)
+
+        model.enqueue(snapshot(total: 10_025, offset: 90))
+        try #require(drains.count == 1)
+        drains.removeFirst()()
+        #expect(model.presentation.isScrollToBottomEnabled)
+        model.enqueue(snapshot(total: 10_025, offset: 80))
+        #expect(drains.isEmpty)
+        #expect(model.latestSnapshot.offset == 80)
+    }
+
+    @Test @MainActor func unchangedControlsStillRefreshPinsOnScroll() throws {
         let source = BookmarkSource()
         var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
         let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
+        model.setSnapshot(snapshot())
         _ = model.addPin()
+        source.resolutions[1] = .invalid
+        model.enqueue(snapshot())
+        try #require(drains.count == 1)
+        drains.removeFirst()()
+        #expect(model.pins.isEmpty)
+        #expect(source.released == [1])
+    }
+
+    @Test(arguments: [1, FlashSurfacePinState.maximumCount])
+    @MainActor func scrollbarBurstValidatesPinsOnlyOncePerFrame(count: Int) throws {
+        let source = BookmarkSource()
+        var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
+        for row in 0..<count {
+            source.currentRow = UInt64(row)
+            _ = model.addPin()
+        }
         source.resolveCount = 0
+        source.refreshCount = 0
         for offset in 0..<100 {
             model.enqueue(snapshot(total: 1_000, offset: UInt64(offset)))
         }
-        #expect(drains.count == 1)
+        try #require(drains.count == 1)
         #expect(source.resolveCount == 0)
+        #expect(source.refreshCount == 0)
         drains.removeFirst()()
-        #expect(source.resolveCount == 1)
+        #expect(source.resolveCount == 0)
+        #expect(source.refreshCount == 1)
         #expect(model.latestSnapshot.offset == 99)
-        #expect(model.pins.count == 1)
+        #expect(model.pins.count == count)
     }
 
-    @Test @MainActor func directSnapshotSupersedesPendingFrame() {
+    @Test @MainActor func unchangedGeometryStillUpdatesMixedPinStates() {
+        let source = BookmarkSource()
+        let model = FlashSurfaceNavigationModel(bookmarkSource: source)
+        model.setSnapshot(snapshot())
+        for row in 0..<3 {
+            source.currentRow = UInt64(row)
+            _ = model.addPin()
+        }
+        source.resolutions[1] = .inactive
+        source.resolutions[2] = .invalid
+        model.setSnapshot(snapshot())
+        #expect(model.pins.map(\.number) == [1, 3])
+        #expect(model.pins.map(\.isAvailable) == [false, true])
+        source.resolutions[1] = .valid(row: 0)
+        model.setSnapshot(snapshot())
+        #expect(model.pins.map(\.isAvailable) == [true, true])
+        #expect(source.released == [2])
+    }
+
+    @Test @MainActor func directSnapshotSupersedesPendingFrame() throws {
         var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
         let model = FlashSurfaceNavigationModel { drains.append($0) }
         model.enqueue(snapshot(offset: 10))
         model.setSnapshot(snapshot(offset: 40))
+        try #require(drains.count == 1)
         drains.removeFirst()()
         #expect(model.latestSnapshot.offset == 40)
     }
 
-    @Test @MainActor func pinCreationUsesCoreViewportInsteadOfQueuedGeometry() {
+    @Test @MainActor func pinCreationUsesCoreViewportInsteadOfQueuedGeometry() throws {
         let source = BookmarkSource()
         source.currentRow = 40
         var drains: [FlashSurfaceNavigationModel.FrameDrain] = []
         let model = FlashSurfaceNavigationModel(bookmarkSource: source) { drains.append($0) }
-        model.setSnapshot(snapshot())
+        // Leaving the live bottom queues a change to the scroll button.
+        model.setSnapshot(snapshot(offset: 76))
         model.enqueue(snapshot(offset: 30))
+        try #require(drains.count == 1)
 
         #expect(model.addPin() == .added(
             FlashSurfacePin(number: 1, bookmarkID: 1, isAvailable: true)
@@ -267,11 +368,11 @@ struct FlashSurfaceNavigationPolicyTests {
         source.currentRow = 20
         let model = FlashSurfaceNavigationModel(bookmarkSource: source)
         _ = model.addPin()
-        let initial = FlashSurfaceGridSize(columns: 80, rows: 24)
+        let initial = Ghostty.SurfaceGrid.Size(columns: 80, rows: 24)
         #expect(model.updateGridSize(initial))
         #expect(!model.updateGridSize(initial))
         source.resolutions[1] = .valid(row: 35)
-        #expect(model.updateGridSize(FlashSurfaceGridSize(columns: 40, rows: 30)))
+        #expect(model.updateGridSize(.init(columns: 40, rows: 30)))
         model.setSnapshot(snapshot(total: 80, length: 30, offset: 40))
 
         #expect(model.pins.count == 1)

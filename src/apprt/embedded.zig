@@ -2064,6 +2064,14 @@ pub const CAPI = struct {
         return result.state;
     }
 
+    export fn ghostty_surface_bookmark_refresh(
+        surface: *Surface,
+        statuses: [*]terminal.Terminal.BookmarkSet.Status,
+        count: usize,
+    ) void {
+        surface.core_surface.bookmarkRefresh(statuses[0..count]);
+    }
+
     export fn ghostty_surface_bookmark_scroll(surface: *Surface, id: u64) bool {
         return surface.core_surface.bookmarkScroll(id) catch |err| {
             log.warn("error scrolling to terminal bookmark err={}", .{err});
