@@ -106,7 +106,7 @@ jobs:
             <<< "$plugin_release_settings"
 
       - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        uses: xyzzylabs/setup-zig@fb55ba04635dd082fd00079dc49c67e643292e40 # v1.0.8
         with:
           # The universal build and both test graphs use about 3.2 GiB.
           cache-size-limit: 4096
