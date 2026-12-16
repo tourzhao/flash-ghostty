@@ -1,9 +1,12 @@
 import AppKit
+import Combine
+import SwiftUI
 import Testing
 @testable import Ghostty
 
 class MockView: NSView, Codable, Identifiable {
     let id: UUID
+    @Published var bell = false
 
     init(id: UUID = UUID()) {
         self.id = id
@@ -292,6 +295,47 @@ struct SplitTreeTests {
         #expect(count == 0)
     }
 
+    // MARK: - Divider Drag
+
+    @MainActor
+    @Test(arguments: [SplitViewDirection.horizontal, .vertical])
+    func dividerDragPublishesOnlyChangedRatios(direction: SplitViewDirection) {
+        var writes: [CGFloat] = []
+        let view = SplitView(
+            direction,
+            .init(get: { writes.last ?? 0.5 }, set: { writes.append($0) }),
+            dividerColor: .clear,
+            left: { EmptyView() },
+            right: { EmptyView() },
+            onEqualize: {}
+        )
+        let size = CGSize(width: 200, height: 100)
+        let length = direction == .horizontal ? size.width : size.height
+        func drag(_ position: CGFloat, along offset: CGFloat) {
+            let point = direction == .horizontal
+                ? CGPoint(x: position, y: offset)
+                : CGPoint(x: offset, y: position)
+            view.updateSplit(at: point, in: size)
+        }
+
+        for offset in 0..<20 { drag(length / 2, along: CGFloat(offset)) }
+        #expect(writes.isEmpty)
+        for offset in 0..<20 { drag(-CGFloat(offset), along: 0) }
+        for offset in 0..<20 { drag(length + CGFloat(offset), along: 0) }
+        #expect(writes == [10 / length, (length - 10) / length])
+
+        // Preserve sub-point movement and allow returning to a prior ratio.
+        drag(length / 2 + 0.25, along: 0)
+        drag(length / 2, along: 0)
+        #expect(writes.suffix(2) == [(length / 2 + 0.25) / length, 0.5])
+
+        // There is no valid divider range until both panes fit.
+        view.updateSplit(at: .zero, in: .zero)
+        view.updateSplit(at: .zero, in: CGSize(width: 19, height: 19))
+        view.updateSplit(at: CGPoint(x: CGFloat.nan, y: CGFloat.nan), in: size)
+        #expect(writes.count == 4)
+    }
+
     // MARK: - Structural Identity
 
     @Test func structuralIdentityIsReflexive() throws {
@@ -323,6 +367,89 @@ struct SplitTreeTests {
 
         let (otherTree, _, _) = try makeHorizontalSplit()
         #expect(tree.structuralIdentity != otherTree.structuralIdentity)
+    }
+
+    @MainActor
+    @Test func dividerDragsKeepSubscriptionsAndZoomChangesRefreshThem() throws {
+        let (tree, first, second) = try makeHorizontalSplit()
+        let changes = SplitTree<MockView>.StructureChanges()
+        var current = tree
+        var subscriptions = 0
+        var values: [UUID: Bool] = [:]
+        let publisher = changes.publisher { current }
+        let observation = publisher
+            .map { tree in
+                subscriptions += 1
+                return tree.valuesPublisher(valueKeyPath: \.bell, publisherKeyPath: \.$bell)
+            }
+            .switchToLatest()
+            .sink { values = $0 }
+        defer { observation.cancel() }
+        #expect(values == [first.id: false, second.id: false])
+
+        for step in 1...20 {
+            let previous = current
+            let root = try #require(previous.root)
+            current = try previous.replacing(node: root, with: root.resizing(to: Double(step) / 25))
+            #expect(!changes.sendIfChanged(from: previous, to: current))
+        }
+        first.bell = true
+        #expect(subscriptions == 1)
+        #expect(values[first.id] == true)
+
+        // Late observers must see the latest ratio, even after a long drag.
+        var initialRoot: SplitTree<MockView>.Node?
+        let late = publisher.first().sink { initialRoot = $0.root }
+        #expect(initialRoot == current.root)
+        late.cancel()
+
+        let resized = current
+        current = .init(root: resized.root, zoomed: .leaf(view: second))
+        #expect(changes.sendIfChanged(from: resized, to: current))
+        #expect(subscriptions == 2)
+        let zoomed = current
+        current = resized
+        #expect(changes.sendIfChanged(from: zoomed, to: current))
+        #expect(subscriptions == 3)
+    }
+
+    @MainActor
+    @Test func replacingAViewWithTheSameIDRebindsAndReleasesTheOldView() throws {
+        let changes = SplitTree<MockView>.StructureChanges()
+        var current = SplitTree<MockView>()
+        var values: [UUID: Bool]?
+        let observation = changes.publisher { current }
+            .map { $0.valuesPublisher(valueKeyPath: \.bell, publisherKeyPath: \.$bell) }
+            .switchToLatest()
+            .sink { values = $0 }
+        defer { observation.cancel() }
+        #expect(values == [:])
+
+        weak var removed: MockView?
+        let replacement = MockView()
+        autoreleasepool {
+            let original = MockView(id: replacement.id)
+            removed = original
+            current = .init(view: original)
+            #expect(changes.sendIfChanged(from: .init(), to: current))
+            original.bell = true
+            #expect(values == [original.id: true])
+
+            let previous = current
+            current = .init(view: replacement)
+            #expect(changes.sendIfChanged(from: previous, to: current))
+            #expect(values == [replacement.id: false])
+            replacement.bell = true
+            original.bell = false
+            #expect(values == [replacement.id: true])
+        }
+        #expect(removed == nil)
+
+        let previous = current
+        current = .init()
+        #expect(changes.sendIfChanged(from: previous, to: current))
+        replacement.bell = false
+        #expect(values == [:])
     }
 
     // MARK: - View Bounds

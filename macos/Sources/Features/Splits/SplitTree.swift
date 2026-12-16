@@ -1219,6 +1219,25 @@ extension SplitTree: Collection {
 // MARK: SplitTree Combine
 
 extension SplitTree {
+    /// Fan out structural changes after a single comparison per tree update.
+    /// Read the current tree on demand so the signal never owns old views.
+    final class StructureChanges {
+        private let changes = PassthroughSubject<Void, Never>()
+
+        func publisher(current: @escaping () -> SplitTree?) -> AnyPublisher<SplitTree, Never> {
+            changes
+                .prepend(())
+                .compactMap { current() }
+                .eraseToAnyPublisher()
+        }
+
+        func sendIfChanged(from previous: SplitTree, to current: SplitTree) -> Bool {
+            guard previous.structuralIdentity != current.structuralIdentity else { return false }
+            changes.send(())
+            return true
+        }
+    }
+
     /// Builds a publisher that emits current values for all leaf views keyed by view ID.
     ///
     /// The returned publisher emits a full `[ViewType.ID: Value]` snapshot whenever any leaf view
@@ -1246,8 +1265,9 @@ extension SplitTree {
         // Each emission is mapped into `(id, value)` so we know which entry changed.
         // `MergeMany` combines all per-view streams into a single update stream.
         let updates = Publishers.MergeMany(views.map { view in
-            view[keyPath: publisherKeyPath]
-                .map { (view.id, $0) }
+            let id = view.id
+            return view[keyPath: publisherKeyPath]
+                .map { (id, $0) }
                 .eraseToAnyPublisher()
         })
 

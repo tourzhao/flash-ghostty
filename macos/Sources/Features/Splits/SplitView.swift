@@ -58,7 +58,7 @@ struct SplitView<L: View, R: View>: View {
                         color: dividerColor,
                         split: $split)
                     .position(splitterPoint)
-                    .gesture(dragGesture(geo.size, splitterPoint: splitterPoint))
+                    .gesture(dragGesture(geo.size))
                     .onTapGesture(count: 2) {
                         onEqualize()
                     }
@@ -87,19 +87,23 @@ struct SplitView<L: View, R: View>: View {
         self.onEqualize = onEqualize
     }
 
-    private func dragGesture(_ size: CGSize, splitterPoint: CGPoint) -> some Gesture {
-        return DragGesture()
-            .onChanged { gesture in
-                switch direction {
-                case .horizontal:
-                    let new = min(max(minSize, gesture.location.x), size.width - minSize)
-                    split = new / size.width
+    private func dragGesture(_ size: CGSize) -> some Gesture {
+        DragGesture().onChanged { gesture in
+            updateSplit(at: gesture.location, in: size)
+        }
+    }
 
-                case .vertical:
-                    let new = min(max(minSize, gesture.location.y), size.height - minSize)
-                    split = new / size.height
-                }
-            }
+    func updateSplit(at location: CGPoint, in size: CGSize) {
+        let (position, length) = switch direction {
+        case .horizontal: (location.x, size.width)
+        case .vertical: (location.y, size.height)
+        }
+        guard length.isFinite, length >= 2 * minSize, position.isFinite else { return }
+        let ratio = min(max(minSize, position), length - minSize) / length
+
+        // A write replaces the split tree. Dragging along the divider or
+        // beyond a clamped edge can deliver the same ratio many times.
+        if ratio != split { split = ratio }
     }
 
     /// Calculates the bounding rect for the left view.
