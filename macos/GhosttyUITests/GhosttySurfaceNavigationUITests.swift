@@ -20,6 +20,50 @@ final class GhosttySurfaceNavigationUITests: GhosttyCustomConfigCase {
     }
 
     @MainActor
+    func testCommandPaletteRevealsZoomedOutPaneAndMovesKeyboardFocus() throws {
+        try updateConfig(
+            """
+            working-directory = /private/tmp
+            command = /bin/cat
+            shell-integration = none
+            keybind = ctrl+shift+z=toggle_split_zoom
+            """
+        )
+        let app = try ghosttyApplication(
+            defaultsSuite: "\(Self.defaultsSuiteName).PaletteZoom.\(UUID().uuidString)"
+        )
+        app.launchEnvironment["GHOSTTY_TEST_EXPOSE_VISIBLE_VIEWPORT"] = "true"
+        app.launch()
+        let terminal = app.groups["Terminal pane"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        terminal.typeKey("d", modifierFlags: .command)
+
+        let left = app.groups["Left pane"]
+        let right = app.groups["Right pane"]
+        XCTAssertTrue(left.waitForExistence(timeout: 5))
+        XCTAssertTrue(right.waitForExistence(timeout: 5))
+        right.textViews.firstMatch.click()
+        app.typeKey("z", modifierFlags: [.control, .shift])
+        XCTAssertTrue(left.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+
+        app.typeKey("p", modifierFlags: .command)
+        let field = app.textFields["command-palette.search"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("sessions:Pane 1")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(left.waitForExistence(timeout: 5))
+        XCTAssertTrue(right.waitForExistence(timeout: 5))
+
+        // Send keys to the app. Clicking the target here would mask a focus bug.
+        app.typeText("leftfocus")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(waitForVisibleText("leftfocus", in: left.textViews.firstMatch))
+        XCTAssertFalse((right.textViews.firstMatch.value as? String)?.contains("leftfocus") == true)
+    }
+
+    @MainActor
     func testScrollToBottomAndPinRestoreSavedViewport() throws {
         let app = try ghosttyApplication(
             defaultsSuite: "\(Self.defaultsSuiteName).Navigation.\(UUID().uuidString)"

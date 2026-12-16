@@ -24,6 +24,28 @@ class MockTerminalViewContainer: TerminalViewContainer {
 @MainActor
 @Suite
 struct SessionMetadataObservationIsolationTests {
+    @Test func unchangedEffectiveTitleSkipsNativeWindowAssignments() {
+        let app = Ghostty.App(configPath: "/dev/null")
+        let controller = MetadataObservationProbeController(app, surfaceTree: .init())
+        let window = TitleAssignmentProbeWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
+        controller.window = window
+        window.title = TerminalSessionName.sidebarWindowTitle
+        let assignments = window.titleAssignments
+
+        // Even when AppKit already has the restored title, the controller
+        // must update its session title without scheduling another layout.
+        for _ in 0..<10 {
+            controller.titleOverride = TerminalSessionName.sidebarWindowTitle
+        }
+        #expect(controller.sessionTitle == TerminalSessionName.sidebarWindowTitle)
+        #expect(window.titleAssignments == assignments)
+
+        controller.titleOverride = "Renamed"
+        #expect(window.title == "Renamed")
+        #expect(window.titleAssignments == assignments + 1)
+        #expect(controller.sessionTitle == "Renamed")
+    }
+
     @Test func metadataInvalidationDoesNotInvalidateTheTerminalController() {
         let app = Ghostty.App(configPath: "/dev/null")
         let controller = MetadataObservationProbeController(
@@ -291,6 +313,14 @@ private final class SessionMetadataBindingSourceProbe:
 }
 
 @MainActor
+private final class TitleAssignmentProbeWindow: NSWindow {
+    private(set) var titleAssignments = 0
+    override var title: String {
+        didSet { titleAssignments += 1 }
+    }
+}
+
+@MainActor
 private final class MetadataObservationProbeController: BaseTerminalController {
     override var undoManager: ExpiringUndoManager? { nil }
 }
@@ -439,9 +469,33 @@ struct TerminalSessionNameTests {
         }
         #expect(label(nil, .terminal, nil) == "Blank")
         #expect(label("   ", .terminal, project) == "project")
-        #expect(label(nil, .codex, project) == "Codex")
+        #expect(label(nil, .codex, project) == "project")
+        #expect(label("  ", .claudeCode, project) == "project")
+        #expect(label(nil, .codex, nil) == "Codex")
+        #expect(label(nil, .claudeCode, nil) == "Claude Code")
         #expect(label("  Work  ", .claudeCode, project) == "Work")
         #expect(label("Blank", .claudeCode, project) == "Blank")
+    }
+
+    @Test func folderNamesUseOnlyTheParentsNeededToDisambiguate() {
+        func row(_ path: String, name: String? = nil) -> TerminalSessionSidebarLabel {
+            TerminalSessionSidebarLabel(
+                name: name, tool: .codex, instruction: "Check tests",
+                directory: URL(fileURLWithPath: path, isDirectory: true)
+            )
+        }
+        let rows = [
+            row("/Users/dev/a/lib/api"), row("/Users/dev/b/lib/api"),
+            row("/Users/dev/c/api"), row("/Users/dev/c/api"),
+            row("/Users/dev/site"), row("/Users/other/site", name: "Demo")
+        ]
+        let titles = TerminalSessionSidebarLabel.projectTitles(for: rows)
+        #expect(rows.map { $0.title(projectTitles: titles) } == [
+            "a/lib/api", "b/lib/api", "c/api", "c/api", "site", "Demo"
+        ])
+        #expect(TerminalSessionSidebarLabel.projectTitles(for: [rows[2], rows[3]]).isEmpty)
+        #expect(rows[0].matches("a/lib/api"))
+        #expect(rows[0].matches("Codex"))
     }
 
     @Test func searchIncludesMetadataHiddenByCompactLayout() {
@@ -460,6 +514,31 @@ struct TerminalSessionNameTests {
 struct TerminalSessionSidebarSearchTests {
     private func label(_ text: String) -> TerminalSessionSidebarLabel {
         TerminalSessionSidebarLabel(name: nil, tool: .terminal, instruction: text, directory: nil)
+    }
+
+    @Test func folderChangesInvalidateOtherRowsEvenWithoutAFilter() {
+        let search = TerminalSessionSidebarSearch()
+        func project(_ directory: String, task: String = "Build", name: String? = nil) -> TerminalSessionSidebarLabel {
+            TerminalSessionSidebarLabel(
+                name: name, tool: .codex, instruction: task,
+                directory: URL(fileURLWithPath: directory, isDirectory: true)
+            )
+        }
+        let source = CurrentValueSubject<TerminalSessionSidebarLabel, Never>(project("/dev/api"))
+        let id = ObjectIdentifier(source)
+        var changes = 0
+        let observation = search.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+        _ = search.matches(id, query: "", label: source.value)
+        search.observe(id) { source }
+        source.send(project("/dev/api", task: "Test"))
+        #expect(changes == 0)
+        source.send(project("/other/api"))
+        #expect(changes == 1)
+        source.send(project("/other/api", name: "Manual"))
+        #expect(changes == 2)
+        source.send(project("/new/api", name: "Manual"))
+        #expect(changes == 2)
     }
 
     @Test func typingAndMembershipChangesReuseTheExistingSubscription() {

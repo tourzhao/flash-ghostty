@@ -17,6 +17,130 @@ func sortedTerminalPaletteOptions(_ options: [CommandOption]) -> [CommandOption]
     }.map { options[$0] }
 }
 
+@MainActor
+enum TerminalWaitingPaneNavigation {
+    static func command(action: @escaping () -> Void) -> CommandOption {
+        CommandOption(
+            title: "Jump to Next Session Needing Input",
+            description: "Focus the next waiting Claude Code or Codex pane that needs input.",
+            aliases: ["waiting", "needs input"],
+            leadingIcon: "text.cursor",
+            action: action
+        )
+    }
+
+    /// Walk once in display order and wrap. Include the starting pane last so
+    /// clicking the only waiting pane also gives focus back to the terminal.
+    nonisolated static func next<Pane: AnyObject>(
+        after current: Pane?,
+        in panes: [Pane],
+        canPresent: (Pane) -> Bool = { _ in true },
+        needsInput: (Pane) -> Bool
+    ) -> Pane? {
+        let start = panes.firstIndex { $0 === current }.map { $0 + 1 } ?? 0
+        func eligible(_ pane: Pane) -> Bool { needsInput(pane) && canPresent(pane) }
+        return panes[start...].first(where: eligible) ?? panes[..<start].first(where: eligible)
+    }
+
+    /// The sidebar must stay within the clicked session, even if its last
+    /// prompt has just disappeared and another tab still needs input.
+    @discardableResult
+    static func focusNext(in controller: TerminalController) -> Bool {
+        guard !controller.flashSessionTabCoordinator.isClosing else { return false }
+        let current = controller.window?.isKeyWindow == true ? controller.focusedSurface : nil
+        return focusNext(after: current, in: Array(controller.surfaceTree))
+    }
+
+    static func focusNext(after current: Ghostty.SurfaceView) {
+        // Window stacking changes after each jump. Keep groups in stable order
+        // and use the same tab order as the sidebar inside each workspace.
+        let controllers = NSApp.windows.compactMap { $0.windowController as? BaseTerminalController }
+            .sorted { ($0.window?.windowNumber ?? 0) < ($1.window?.windowNumber ?? 0) }
+        var seen = Set<ObjectIdentifier>()
+        var panes: [Ghostty.SurfaceView] = []
+        for controller in controllers where !seen.contains(ObjectIdentifier(controller)) {
+            let group: [BaseTerminalController]
+            if let terminal = controller as? TerminalController, terminal.usesSessionSidebarTitlebar {
+                group = terminal.sessionSidebarControllers
+            } else {
+                group = controller.window?.tabGroup?.windows.compactMap {
+                    $0.windowController as? BaseTerminalController
+                } ?? [controller]
+            }
+            for member in group where seen.insert(ObjectIdentifier(member)).inserted {
+                if let terminal = member as? TerminalController, terminal.flashSessionTabCoordinator.isClosing {
+                    continue
+                }
+                panes.append(contentsOf: member.surfaceTree)
+            }
+        }
+
+        if !focusNext(after: current, in: panes) {
+            NSSound.beep()
+        }
+    }
+
+    private static func focusNext(after current: Ghostty.SurfaceView?, in panes: [Ghostty.SurfaceView]) -> Bool {
+        // Resolve at invocation time. The user may leave the palette open
+        // while a pane closes, changes tabs, or resumes work.
+        let target = next(
+            after: current, in: panes,
+            canPresent: { BaseTerminalController.controller(owning: $0)?.canPresentPane == true },
+            needsInput: { SessionAttentionCoordinator.shared.needsInput(surfaceID: $0.id) }
+        )
+        guard let target, let controller = BaseTerminalController.controller(owning: target) else { return false }
+        return controller.presentSurfaceForNavigation(target, requiresInput: true)
+    }
+}
+
+/// A tab title override names the whole session. Every other searchable field
+/// belongs to the individual pane, including panes hidden by split zoom.
+struct TerminalPalettePane {
+    let titleOverride: String?
+    let terminalTitle: String
+    let pwd: String?
+    let paneNumber: Int?
+    let sidebarLabel: TerminalSessionSidebarLabel?
+
+    init(
+        titleOverride: String?,
+        terminalTitle: String,
+        pwd: String?,
+        paneNumber: Int?,
+        usesSidebar: Bool,
+        tool: TerminalSessionTool?
+    ) {
+        self.titleOverride = TerminalSessionName.customName(titleOverride)
+        self.terminalTitle = terminalTitle
+        let path = pwd.flatMap { $0.isEmpty ? nil : $0 }
+        self.pwd = path
+        self.paneNumber = paneNumber
+        self.sidebarLabel = usesSidebar ? TerminalSessionSidebarLabel(
+            name: titleOverride, tool: tool ?? .detect(fromDynamicTitle: terminalTitle), instruction: nil,
+            directory: path.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ) : nil
+    }
+
+    func option(
+        projectTitles: [String: String],
+        color: Color? = nil,
+        isCurrent: Bool = false,
+        sortKey: ObjectIdentifier? = nil,
+        action: @escaping () -> Void
+    ) -> CommandOption {
+        let title = sidebarLabel?.title(projectTitles: projectTitles) ?? titleOverride ??
+            (terminalTitle.isEmpty ? "Untitled" : terminalTitle)
+        let pane = paneNumber.map { "Pane \($0)" }
+        let subtitle = [pane, pwd?.abbreviatedPath].compactMap { $0 }.joined(separator: " · ")
+        let details = [terminalTitle, sidebarLabel?.toolName, pwd].compactMap { $0 }.joined(separator: " · ")
+        return CommandOption(
+            title: "Focus: \(title)", kind: .session, subtitle: subtitle.isEmpty ? nil : subtitle,
+            description: details, leadingIcon: "terminal", leadingColor: color,
+            badge: isCurrent ? "Current" : nil, sortKey: sortKey, action: action
+        )
+    }
+}
+
 struct TerminalCommandPaletteView: View {
     /// The surface that this command palette represents.
     let surfaceView: Ghostty.SurfaceView
@@ -67,6 +191,9 @@ struct TerminalCommandPaletteView: View {
                     guard let window = surfaceView.window,
                           window.isKeyWindow, window.attachedSheet == nil,
                           !isPresented else { return }
+                    // A jump within this window can already have focused a
+                    // different split by the time palette cleanup runs.
+                    if window.firstResponder is Ghostty.SurfaceView { return }
                     window.makeFirstResponder(surfaceView)
                 }
             }
@@ -89,6 +216,10 @@ struct TerminalCommandPaletteView: View {
     /// Actions for the current workspace, including controls outside the terminal keymap.
     private var workspaceOptions: [CommandOption] {
         var options = [
+            TerminalWaitingPaneNavigation.command { [weak surfaceView] in
+                guard let surfaceView else { return }
+                TerminalWaitingPaneNavigation.focusNext(after: surfaceView)
+            },
             CommandOption(
                 title: "Open Settings",
                 description: "Edit appearance, terminal and workspace preferences.",
@@ -232,48 +363,42 @@ struct TerminalCommandPaletteView: View {
 
     /// Commands for jumping to other terminal surfaces.
     private var jumpOptions: [CommandOption] {
-        TerminalController.all.flatMap { controller -> [CommandOption] in
-            guard let window = controller.window else { return [] }
-
+        struct Jump {
+            let pane: TerminalPalettePane
+            let surface: Ghostty.SurfaceView
+            let color: Color?
+        }
+        var jumps: [Jump] = []
+        for controller in TerminalController.all {
+            guard let window = controller.window else { continue }
             let color = (window as? TerminalWindow)?.tabColor
             let displayColor = color != TerminalTabColor.none ? color : nil
-
-            let label = controller.sidebarLabel
             let usesSidebar = controller.usesSessionSidebarTitlebar
-            return controller.surfaceTree.enumerated().map { index, surface in
-                let terminalTitle = surface.title.isEmpty ? window.title : surface.title
-                let displayTitle: String
-                if usesSidebar {
-                    displayTitle = label.title
-                } else if let override = controller.titleOverride, !override.isEmpty {
-                    displayTitle = override
-                } else if !terminalTitle.isEmpty {
-                    displayTitle = terminalTitle
-                } else {
-                    displayTitle = "Untitled"
-                }
-                let pwd = surface.pwd?.abbreviatedPath ?? (usesSidebar ? label.path?.abbreviatedPath : nil)
-                let pane = controller.surfaceTree.isSplit ? "Pane \(index + 1)" : nil
-                let subtitle = [pane, pwd].compactMap { $0 }.joined(separator: " · ")
-                let details = [terminalTitle, usesSidebar ? label.toolName : nil, surface.pwd]
-                    .compactMap { $0 }.joined(separator: " · ")
-
-                return CommandOption(
-                    title: "Focus: \(displayTitle)",
-                    kind: .session,
-                    subtitle: subtitle.isEmpty ? nil : subtitle,
-                    description: details,
-                    leadingIcon: "terminal",
-                    leadingColor: displayColor?.displayColor.map { Color($0) },
-                    badge: surface === surfaceView ? "Current" : nil,
-                    sortKey: ObjectIdentifier(surface)
-                ) { [weak surface] in
-                    guard let surface else { return }
-                    NotificationCenter.default.post(
-                        name: Ghostty.Notification.ghosttyPresentTerminal,
-                        object: surface
-                    )
-                }
+            let isSplit = controller.surfaceTree.isSplit
+            for (index, surface) in controller.surfaceTree.enumerated() {
+                let tool = controller.sessionMetadata.boundSurface === surface
+                    ? controller.sessionTool
+                    : SessionAttentionCoordinator.shared.tool(surfaceID: surface.id)
+                let pane = TerminalPalettePane(
+                    titleOverride: controller.titleOverride,
+                    terminalTitle: surface.title.isEmpty && !isSplit ? window.title : surface.title,
+                    pwd: surface.pwd,
+                    paneNumber: isSplit ? index + 1 : nil,
+                    usesSidebar: usesSidebar,
+                    tool: tool
+                )
+                jumps.append(Jump(pane: pane, surface: surface, color: displayColor?.displayColor.map { Color($0) }))
+            }
+        }
+        let titles = TerminalSessionSidebarLabel.projectTitles(for: jumps.compactMap(\.pane.sidebarLabel))
+        return jumps.map { jump in
+            let surface = jump.surface
+            return jump.pane.option(
+                projectTitles: titles, color: jump.color,
+                isCurrent: surface === surfaceView, sortKey: ObjectIdentifier(surface)
+            ) { [weak surface] in
+                guard let surface else { return }
+                NotificationCenter.default.post(name: Ghostty.Notification.ghosttyPresentTerminal, object: surface)
             }
         }
     }

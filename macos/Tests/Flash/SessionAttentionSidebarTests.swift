@@ -6,13 +6,13 @@ struct SessionAttentionSidebarTests {
         #expect(TerminalSessionAttentionPresentation(summary: .init()) == nil)
     }
 
-    @Test func unreadCompletionHasAnExplicitTextAndIconCue() throws {
+    @Test func unreadCompletionHasADotAndAccessibleText() throws {
         let presentation = try #require(TerminalSessionAttentionPresentation(
             summary: .init(hasUnreadCompletion: true)
         ))
         #expect(presentation == .unreadCompletion)
         #expect(presentation.label == "Unread")
-        #expect(presentation.systemImage == "checkmark.circle.fill")
+        #expect(presentation.systemImage == "circle.fill")
         #expect(presentation.accessibilityDescription.contains("completed pane"))
     }
 

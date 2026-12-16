@@ -57,9 +57,13 @@ class BaseTerminalController: NSWindowController,
     /// The tree of splits within this terminal window.
     @Published var surfaceTree: SplitTree<Ghostty.SurfaceView> = .init() {
         didSet {
-            Self.updateSurfaceControllers(self, from: oldValue, to: surfaceTree)
             surfaceTreeDidChange(from: oldValue, to: surfaceTree)
         }
+    }
+
+    private let surfaceStructureChanges = SplitTree<Ghostty.SurfaceView>.StructureChanges()
+    private var surfaceStructurePublisher: AnyPublisher<SplitTree<Ghostty.SurfaceView>, Never> {
+        surfaceStructureChanges.publisher { [weak self] in self?.surfaceTree }
     }
 
     /// This can be set to show/hide the command palette.
@@ -379,6 +383,11 @@ class BaseTerminalController: NSWindowController,
     ///
     /// Subclasses should call super first.
     func surfaceTreeDidChange(from: SplitTree<Ghostty.SurfaceView>, to: SplitTree<Ghostty.SurfaceView>) {
+        // A divider drag still publishes layout and invalidates restoration
+        // state in subclasses. Only topology, view identity or zoom changes
+        // require updating ownership and rebuilding surface subscriptions.
+        guard surfaceStructureChanges.sendIfChanged(from: from, to: to) else { return }
+        Self.updateSurfaceControllers(self, from: from, to: to)
         SessionAttentionCoordinator.shared.surfacesDidChange()
         for surfaceView in from where !to.contains(surfaceView) {
             cancelPendingClipboardConfirmation(for: surfaceView)
@@ -777,20 +786,21 @@ class BaseTerminalController: NSWindowController,
             return
         }
 
-        if surfaceTree.zoomed != nil {
-            if derivedConfig.splitPreserveZoom.contains(.navigation) {
-                surfaceTree = SplitTree(
-                    root: surfaceTree.root,
-                    zoomed: surfaceTree.root?.node(view: nextSurface))
-            } else {
-                surfaceTree = SplitTree(root: surfaceTree.root, zoomed: nil)
-            }
-        }
+        revealSurfaceForNavigation(nextSurface)
 
         // Move focus to the next surface
         DispatchQueue.main.async {
             Ghostty.moveFocus(to: nextSurface, from: target)
         }
+    }
+
+    /// A pane hidden by another split's zoom has no window to receive focus.
+    /// Apply the same zoom policy to split shortcuts and waiting-pane jumps.
+    func revealSurfaceForNavigation(_ target: Ghostty.SurfaceView) {
+        guard let zoomed = surfaceTree.zoomed,
+              let node = surfaceTree.root?.node(view: target), node != zoomed else { return }
+        let preserveZoom = derivedConfig.splitPreserveZoom.contains(.navigation)
+        surfaceTree = SplitTree(root: surfaceTree.root, zoomed: preserveZoom ? node : nil)
     }
 
     @objc private func ghosttyDidToggleSplitZoom(_ notification: Notification) {
@@ -854,19 +864,51 @@ class BaseTerminalController: NSWindowController,
     }
 
     @objc private func ghosttyDidPresentTerminal(_ notification: Notification) {
-        guard let target = notification.object as? Ghostty.SurfaceView else { return }
-        guard surfaceTree.contains(target) else { return }
+        guard let target = notification.object as? Ghostty.SurfaceView, surfaceTree.contains(target) else { return }
+        _ = presentSurfaceForNavigation(target)
+    }
 
-        // Bring the window to front and focus the surface.
-        _ = focusWindowForPresentation()
+    var canPresentPane: Bool {
+        guard isWindowLoaded, let window, window.attachedSheet == nil, !commandPaletteIsShowing else { return false }
+        return (self as? TerminalController)?.flashSessionTabCoordinator.isClosing != true
+    }
 
-        // We use a small delay to ensure this runs after any UI cleanup
-        // (e.g., command palette restoring focus to its original surface).
-        Ghostty.moveFocus(to: target)
-        Ghostty.moveFocus(to: target, delay: 0.1)
+    /// Both palette commands wait for the native tab transition before changing
+    /// split zoom. An old attachment retry must never override a newer jump.
+    func presentSurfaceForNavigation(_ target: Ghostty.SurfaceView, requiresInput: Bool = false) -> Bool {
+        guard canPresentPane, let window, surfaceTree.contains(target) else { return false }
+        if let quick = self as? QuickTerminalController, !quick.visible {
+            NativeTabGroupAdapter.cancelPendingPresentations()
+            revealSurfaceForNavigation(target)
+            quick.focusSurface(target)
+            target.highlight()
+            return true
+        }
 
-        // Show a brief highlight to help the user locate the presented terminal.
-        target.highlight()
+        let didPresent = { [weak self, weak window, weak target] in
+            let generation = NativeTabGroupAdapter.presentationGeneration
+            let stillCurrent = { [weak self, weak window, weak target] in
+                guard let self, let window, let target, window.isKeyWindow,
+                      generation == NativeTabGroupAdapter.presentationGeneration,
+                      self.canPresentPane, self.window === window, self.surfaceTree.contains(target),
+                      target.window == nil || target.window === window else { return false }
+                return !requiresInput || SessionAttentionCoordinator.shared.needsInput(surfaceID: target.id)
+            }
+            // Let AppKit enqueue its initial responder restoration first.
+            DispatchQueue.main.async { [weak self, weak target] in
+                guard let self, let target, stillCurrent() else { return }
+                self.revealSurfaceForNavigation(target)
+                Ghostty.moveFocus(to: target, whileCurrent: stillCurrent)
+                target.highlight()
+            }
+        }
+        if let terminal = self as? TerminalController {
+            return terminal.flashSessionTabCoordinator.focusSafely(window, didPresent: didPresent)
+        }
+        NativeTabGroupAdapter.cancelPendingPresentations()
+        guard focusWindowForPresentation() else { return false }
+        didPresent()
+        return true
     }
 
     @objc private func ghosttySurfaceDragEndedNoTarget(_ notification: Notification) {
@@ -1024,7 +1066,11 @@ class BaseTerminalController: NSWindowController,
             isSidebar: usesSessionSidebar,
             regularTitle: regularTitle)
 
-        window.title = title
+        // TerminalWindow schedules titlebar layout even on an equal assignment.
+        // A PTY spinner can change many times while the sidebar title stays fixed.
+        if window.title != title {
+            window.title = title
+        }
         if sessionTitle != title {
             sessionTitle = title
         }
@@ -1676,8 +1722,7 @@ extension BaseTerminalController: NSMenuItemValidation {
 extension BaseTerminalController {
     /// Presents clipboard confirmations published by surfaces in this controller.
     private func setupClipboardConfirmationPublisher() {
-        clipboardConfirmationCancellable = $surfaceTree
-            // Rebuild the merged publisher whenever the split tree changes.
+        clipboardConfirmationCancellable = surfaceStructurePublisher
             .map { tree in
                 Publishers.MergeMany(tree.map { surface in
                     // Carry the stable value-type ID rather than capturing the
@@ -1841,7 +1886,7 @@ extension BaseTerminalController {
 
     /// Creates a publisher for values on all surfaces in this controller's tree.
     ///
-    /// The publisher emits a dictionary of surface IDs to values whenever the tree changes
+    /// The publisher emits a dictionary of surface IDs to values whenever the tree structure changes
     /// or any surface publishes a new value for the key path.
     func surfaceValuesPublisher<Value>(
         valueKeyPath: KeyPath<Ghostty.SurfaceView, Value>,
@@ -1850,7 +1895,7 @@ extension BaseTerminalController {
         // `surfaceTree` can be replaced entirely when splits are added/removed/closed.
         // For each tree snapshot we build a fresh publisher that watches all surfaces
         // in that snapshot.
-        $surfaceTree
+        surfaceStructurePublisher
             .map { tree in
                 tree.valuesPublisher(
                     valueKeyPath: valueKeyPath,

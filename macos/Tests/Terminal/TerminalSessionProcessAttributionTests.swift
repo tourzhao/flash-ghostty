@@ -5,6 +5,137 @@ import Testing
 
 @Suite @MainActor
 struct TerminalSessionProcessAttributionTests {
+    @Test func schedulerSuspendsAndResumesOnlyRegisteredConsumers() {
+        let scheduler = TerminalSessionMetadataRefreshScheduler()
+        let source = Source()
+        let monitor = TerminalSessionMetadataMonitor(processLookup: Resolver().lookup)
+        defer { monitor.stopMonitoring() }
+        monitor.bindMetadataSource(
+            to: source, preserving: nil, contains: { $0 === source }, titleDidChange: { _, _ in }
+        )
+        monitor.updateRefreshContext(sidebarIsVisible: false, sessionIsSelected: false)
+        scheduler.register(monitor)
+        let initial = source.pidReads
+        #expect(!scheduler.isRunning)
+
+        monitor.updateRefreshContext(sidebarIsVisible: false, sessionIsSelected: false, attentionIsEnabled: true)
+        #expect(scheduler.isRunning)
+        #expect(source.pidReads == initial + 1)
+        for _ in 1..<SessionMetadataRefreshThrottle.backgroundIntervalTicks {
+            scheduler.refreshRegisteredMonitors()
+        }
+        #expect(source.pidReads == initial + 1)
+        scheduler.refreshRegisteredMonitors()
+        #expect(source.pidReads == initial + 2)
+
+        monitor.updateRefreshContext(sidebarIsVisible: true, sessionIsSelected: true)
+        scheduler.refreshRegisteredMonitors()
+        #expect(source.pidReads == initial + 4)
+        monitor.updateRefreshContext(sidebarIsVisible: false, sessionIsSelected: false)
+        #expect(!scheduler.isRunning)
+        scheduler.unregister(monitor)
+        monitor.updateRefreshContext(sidebarIsVisible: true, sessionIsSelected: true)
+        #expect(!scheduler.isRunning)
+    }
+
+    @Test func schedulerStopsAfterLastPollingMonitorExpiresEvenWithSuspendedRegistrations() {
+        let scheduler = TerminalSessionMetadataRefreshScheduler()
+        let suspended = (0..<64).map { _ in TerminalSessionMetadataMonitor() }
+        for monitor in suspended {
+            scheduler.register(monitor)
+            monitor.updateRefreshContext(sidebarIsVisible: false, sessionIsSelected: false)
+        }
+        #expect(!scheduler.isRunning)
+        autoreleasepool {
+            let temporary = TerminalSessionMetadataMonitor()
+            scheduler.register(temporary)
+            #expect(scheduler.isRunning)
+        }
+        scheduler.refreshRegisteredMonitors()
+        #expect(!scheduler.isRunning)
+
+        let remaining = suspended[0]
+        remaining.updateRefreshContext(sidebarIsVisible: true, sessionIsSelected: true)
+        #expect(scheduler.isRunning)
+        remaining.stopMonitoring()
+        #expect(!scheduler.isRunning)
+        withExtendedLifetime(suspended) {}
+    }
+
+    @Test func synchronousUpdatesReadOnePIDAndLookupCompletionRevalidatesIt() {
+        let fixture = Fixture()
+        defer { fixture.tracker.stop() }
+        fixture.resolve(0, as: "zsh")
+        let initialReads = fixture.source.pidReads
+        for _ in 0..<10 { fixture.monitor.refresh() }
+        #expect(fixture.source.pidReads - initialReads == 10)
+        #expect(fixture.resolver.requests.map(\.pid) == [100])
+
+        fixture.startNewProcess() // A title event and a progress event.
+        #expect(fixture.source.pidReads - initialReads == 12)
+        #expect(fixture.resolver.requests.map(\.pid) == [100, 200])
+        fixture.source.pid = 300
+        fixture.resolve(1, as: "codex")
+        #expect(fixture.source.pidReads - initialReads == 13)
+        #expect(fixture.resolver.requests.map(\.pid) == [100, 200, 300])
+        #expect(fixture.monitor.tool == .terminal)
+        fixture.resolve(2, as: "claude")
+        #expect(fixture.source.pidReads - initialReads == 14)
+        #expect(fixture.monitor.tool == .claudeCode)
+    }
+
+    @Test func spinnerFramesReachControllerWithoutInvalidatingSidebarRows() {
+        let source = Source()
+        let resolver = Resolver()
+        let monitor = TerminalSessionMetadataMonitor(processLookup: resolver.lookup)
+        var titles: [String] = []
+        var bells: [Bool] = []
+        monitor.bindMetadataSource(
+            to: source, preserving: nil, contains: { $0 === source },
+            titleDidChange: { title, bell in
+                titles.append(title)
+                bells.append(bell)
+            }
+        )
+        defer { monitor.stopMonitoring() }
+        resolver.requests.first?.completion("codex")
+        source.title = "Working"
+        var changes = 0
+        let observation = monitor.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        let frames = ["⠙ working", "⠹ working", "⠸ working"]
+        for title in frames { source.title = title }
+        source.bell = true
+        #expect(titles == ["shell", "Working"] + frames + ["⠸ working"])
+        #expect(bells == [false, false, false, false, false, true])
+        #expect(monitor.dynamicTitle == "⠸ working")
+        #expect(monitor.activityStatus == .active)
+        #expect(changes == 0)
+        source.title = "Codex — finished"
+        #expect(monitor.activityStatus == .completed)
+        #expect(changes > 0)
+    }
+
+    @Test func samePIDRevalidationUpdatesTitleFallbackPolicy() {
+        let fixture = Fixture()
+        defer { fixture.tracker.stop() }
+        fixture.resolve(0, as: "zsh")
+        fixture.source.title = "Codex — project"
+        #expect(fixture.monitor.tool == .terminal)
+        fixture.time += SessionProcessLookupThrottle.stableInterval
+        fixture.monitor.refresh()
+        fixture.resolve(1, as: "/opt/homebrew/bin/node")
+        #expect(fixture.monitor.tool == .codex)
+        fixture.source.title = "✳ Claude Code"
+        #expect(fixture.monitor.tool == .claudeCode)
+        fixture.time += SessionProcessLookupThrottle.stableInterval
+        fixture.monitor.refresh()
+        fixture.resolve(2, as: "zsh")
+        #expect(fixture.resolver.requests.map(\.pid) == [100, 100, 100])
+        #expect(fixture.monitor.tool == .terminal)
+    }
+
     @Test(arguments: ["codex", "claude"])
     func fastFirstRoundSurvivesDelayedProcessDiscovery(process: String) {
         let fixture = Fixture()
@@ -409,7 +540,11 @@ struct TerminalSessionProcessAttributionTests {
         @Published var directory: String?
         var sessionMetadataSurface: Ghostty.SurfaceView? { nil }
         var sessionMetadataSurfaceID: UUID? { id }
-        var sessionMetadataForegroundPID: Int32? { pid }
+        private(set) var pidReads = 0
+        var sessionMetadataForegroundPID: Int32? {
+            pidReads += 1
+            return pid
+        }
         var sessionMetadataProgressProcessID: Int32?
         var sessionMetadataTitlePublisher: AnyPublisher<String, Never> { $title.eraseToAnyPublisher() }
         var sessionMetadataProgressPublisher: AnyPublisher<Ghostty.Action.ProgressReport?, Never> {

@@ -68,20 +68,23 @@ their files and output.
 
 ### A session workspace instead of a row of anonymous tabs
 
-The session sidebar turns native terminal tabs into a searchable workspace.
-Each row can show:
-
-- the session name;
-- whether the foreground tool is Codex, Claude Code, or a regular terminal;
-- an observed activity state: Ready, Active, Needs input, Complete, or Failed;
-- the most recent instruction that can be identified from visible terminal
-  content; and
-- familiar terminal signals such as a bell and tab color.
+The session sidebar uses the working folder as the automatic title, including
+for Codex and Claude Code. When folder names collide, the sidebar adds just
+enough of the parent path to distinguish them. Sessions in the same directory
+share a title. Use the tool icon and last instruction to tell them apart.
+Hover over a row for its full path and task.
 
 Search by name, directory, tool, or last instruction. Press Return to open
 the first match or Escape to clear the filter. Double-click a session to
-rename it. The sliders button offers **Compact**, **Expanded**, and custom
-card heights. Session order stays aligned with the native tab group.
+rename it. Clear the name to resume automatic naming. The sliders button offers
+**Compact**, **Expanded**, and custom card heights. Session order stays
+aligned with the native tab group.
+
+Click **Needs input** to focus a waiting pane in that session. Press `⌘P` and
+search for `waiting` or `needs input` to **Jump to Next Session Needing Input**
+across windows and splits. A jump reveals the target even if another pane
+is zoomed. Continue in the CLI itself. A green dot marks an unread result,
+a gray bolt shows activity, and a red exclamation mark signals failure.
 
 Click the directory above the terminal to copy its path, or right-click it
 to reveal it in Finder. The header also provides search and split controls
@@ -127,11 +130,15 @@ are restored with it.
 
 The default list puts folders first. Click a folder arrow to descend into it.
 The sidebar shows up to three levels of the current branch. Use the directory
-menu to jump to an ancestor, or switch to the details table at the bottom to
+menu to jump to an ancestor. Choose **… → Show Date and Kind Columns** to
 sort by name or modification date.
 
-Create a file or folder from the toolbar. Right-click to copy a relative or
-absolute path, rename, duplicate, or reveal an item in Finder. The browser
+Use **…** to create a file or folder, paste files, or show hidden files.
+If you create a hidden file such as `.env`, the footer confirms creation
+even when hidden files are filtered out.
+Copy and Trash appear in the footer when items are selected.
+Right-click to copy a relative or absolute path, rename, duplicate,
+or reveal an item in Finder. The browser
 supports multiple selection, Finder copy and paste, and live updates.
 When the list has focus, use `⌘↑` for the parent, `⌘↓` to open a selection,
 `⌘F` to filter by name, `⇧⌘.` for hidden files, and `⌘Delete` to trash items.
@@ -171,6 +178,9 @@ command and click **…** to copy its command, output, or both. Choose
 **Pin Command** to bookmark its start. These pins share the five slots on
 the right edge. Use `⌘↑` and `⌘↓` to jump between prompts. The command
 palette also offers **Copy Last Command** and **Copy Last Output**.
+Both skip empty prompts. The bundled zsh integration also skips input
+canceled with `Ctrl+C` before execution.
+Copying a multiline command preserves blank lines in a here-document.
 
 Actions require a following prompt. Draft input, alternate screens and apps
 with mouse reporting are excluded. The hover scan is limited to 2,048 rows.
@@ -179,15 +189,14 @@ output leaves the clipboard unchanged.
 
 ### Scrollback pins for long-running work
 
-FLASH-Ghostty overlays lightweight navigation controls on each terminal
-surface:
+Move the pointer to the top-right corner of a terminal pane to reveal
+**Add Pin**, or choose **Pin Current Position** in the command palette.
+The button stays visible with VoiceOver, Switch Control or Full Keyboard Access.
 
-- pin the current viewport, including the newest output at the bottom;
-- keep up to five numbered positions per surface;
-- click a pin to return to that exact part of terminal-owned history;
-- right-click a pin to remove it; and
-- use the bottom-right **Scroll to Bottom** arrow to return to the newest
-  output. The arrow stays visible and is disabled when already at the bottom.
+- Pin up to five positions per pane, including the newest output.
+- Click a numbered pin to jump back. Right-click it to remove it.
+- Scroll up to reveal **Scroll to Bottom** in the bottom-right corner.
+  The arrow disappears when you reach the newest output.
 
 Pins follow their terminal rows through new output and window resizing. A pin
 expires when its row is removed from terminal history. Switching to another
@@ -310,9 +319,10 @@ apply both choices across sessions. Taller cards show more of the last
 instruction. Sessions without a previous instruction show the working directory
 when available.
 
-The sidebar defaults to 12 pt Roboto and 48 pt cards. The bundled dark theme
-uses Warp's default dark palette, 13 pt Hack, 16 pt line height, and 16 pt
-padding on all sides. To adjust terminal spacing, set `adjust-cell-height`,
+The sidebar defaults to 12 pt Roboto titles, 11 pt subtitles and 48 pt rows.
+The bundled dark theme uses Warp's default dark palette, 13 pt Hack,
+16 pt line height, and 16 pt padding on all sides. To adjust terminal
+spacing, set `adjust-cell-height`,
 `window-padding-x`, or `window-padding-y` in your configuration. Choosing another
 terminal theme replaces these theme defaults. FLASH-Ghostty registers its
 bundled fonts only inside the app.

@@ -69,8 +69,12 @@ enum TerminalSessionName {
     }
 
     static func displayName(for titleOverride: String?, fallback: @autoclosure () -> String = unnamed) -> String {
+        customName(titleOverride) ?? fallback()
+    }
+
+    static func customName(_ titleOverride: String?) -> String? {
         guard let title = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !title.isEmpty else { return fallback() }
+              !title.isEmpty else { return nil }
         return title
     }
 }
@@ -92,15 +96,52 @@ struct TerminalSessionSidebarLabel: Equatable {
     }
 
     var title: String {
-        TerminalSessionName.displayName(for: name, fallback: automaticTitle)
+        title(projectTitles: [:])
     }
 
-    private var automaticTitle: String {
-        if tool != .terminal { return toolName }
-        guard let folder = directory?.lastPathComponent, !folder.isEmpty else {
-            return TerminalSessionName.unnamed
+    func title(projectTitles: [String: String]) -> String {
+        if let custom = TerminalSessionName.customName(name) { return custom }
+        guard let directory, !directory.lastPathComponent.isEmpty else {
+            return tool == .terminal ? TerminalSessionName.unnamed : toolName
         }
-        return folder
+        return projectTitles[directory.path] ?? directory.lastPathComponent
+    }
+
+    /// A manual name opts out of automatic naming and collision resolution.
+    var projectPath: String? {
+        TerminalSessionName.customName(name) == nil ? directory?.path : nil
+    }
+
+    /// Only expand matching folder names from different locations. Tabs in
+    /// the same project share a title and keep their individual task subtitles.
+    /// Use the full workspace, so typing in Search never changes these names.
+    static func projectTitles(for labels: [Self]) -> [String: String] {
+        guard labels.count > 1 else { return [:] }
+        let paths = Set(labels.compactMap(\.projectPath))
+        guard paths.count > 1 else { return [:] }
+        var titles: [String: String] = [:]
+        var collisions = Dictionary(grouping: paths) { ($0 as NSString).lastPathComponent }
+            .values.filter { $0.count > 1 }
+        var depth = 2
+        while !collisions.isEmpty {
+            var next: [[String]] = []
+            for group in collisions {
+                let byTitle = Dictionary(grouping: group) { path in
+                    path.split(separator: "/", omittingEmptySubsequences: false)
+                        .suffix(depth).joined(separator: "/")
+                }
+                for (title, matches) in byTitle {
+                    if matches.count == 1 {
+                        titles[matches[0]] = title
+                    } else {
+                        next.append(matches)
+                    }
+                }
+            }
+            collisions = next
+            depth += 1
+        }
+        return titles
     }
 
     var path: String? {
@@ -146,7 +187,8 @@ final class TerminalSessionSidebarSearch: ObservableObject {
             guard let self, let cached = self.cache[id], cached.label != label else { return }
             // Combine delivers the incoming values before @Published storage
             // changes. Use those values directly. Rows refresh their own text.
-            if self.matches(id, query: cached.query, label: label) != cached.visible {
+            let visible = self.matches(id, query: cached.query, label: label)
+            if visible != cached.visible || cached.label.projectPath != label.projectPath {
                 self.membershipRevision &+= 1
             }
         }
@@ -188,7 +230,7 @@ enum TerminalSessionAttentionPresentation: Equatable {
 
     var systemImage: String {
         switch self {
-        case .unreadCompletion: return "checkmark.circle.fill"
+        case .unreadCompletion: return "circle.fill"
         case .needsInput: return "exclamationmark.circle.fill"
         }
     }

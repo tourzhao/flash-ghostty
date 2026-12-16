@@ -21,6 +21,7 @@ struct TerminalSessionSidebarRow: View {
     @ObservedObject private var sessionController: TerminalController
     @ObservedObject private var sessionMetadata: TerminalSessionMetadataMonitor
     private let allControllers: [TerminalController]
+    private let projectTitles: [String: String]
     private let isSelected: Bool
     private let fontSize: Double
     private let rowHeight: Double
@@ -37,6 +38,7 @@ struct TerminalSessionSidebarRow: View {
         sessionController: TerminalController,
         sessionMetadata: TerminalSessionMetadataMonitor,
         allControllers: [TerminalController],
+        projectTitles: [String: String],
         isSelected: Bool,
         fontSize: Double,
         rowHeight: Double,
@@ -46,6 +48,7 @@ struct TerminalSessionSidebarRow: View {
         _sessionController = ObservedObject(wrappedValue: sessionController)
         _sessionMetadata = ObservedObject(wrappedValue: sessionMetadata)
         self.allControllers = allControllers
+        self.projectTitles = projectTitles
         self.isSelected = isSelected
         self.fontSize = fontSize
         self.rowHeight = TerminalSessionSidebarPreferences.sessionRowHeight(rowHeight)
@@ -57,7 +60,7 @@ struct TerminalSessionSidebarRow: View {
     }
 
     private var title: String {
-        sessionController.sidebarLabel.title
+        sessionController.sidebarLabel.title(projectTitles: projectTitles)
     }
 
     private var tabColor: NSColor? {
@@ -73,7 +76,8 @@ struct TerminalSessionSidebarRow: View {
     }
 
     private var subtitle: String? {
-        sessionMetadata.lastInstruction ?? sessionController.sidebarLabel.path
+        let label = sessionController.sidebarLabel
+        return label.instruction ?? label.path
     }
 
     private var hasInstruction: Bool {
@@ -88,17 +92,12 @@ struct TerminalSessionSidebarRow: View {
         subtitle == nil && !showsDetails
     }
 
-    private var selectionStroke: Color {
-        guard isSelected else { return .clear }
-        return tabColor.map { Color(nsColor: $0).opacity(0.55) } ?? FlashTheme.selectionBorder
-    }
-
     private var detailHeight: CGFloat {
         max(14, ceil(subtitleSize * 1.25))
     }
 
     private var subtitleSize: Double {
-        max(9, fontSize - 2)
+        max(9, fontSize - 1)
     }
 
     private var titleHeight: CGFloat {
@@ -113,9 +112,28 @@ struct TerminalSessionSidebarRow: View {
     }
 
     private var actionWidth: CGFloat {
-        if isRenaming || isHovered || isSelected { return 46 }
+        if isRenaming || showsRowActions { return 46 }
         return sessionController.bell ? 24 : 0
     }
+
+    private var showsRowActions: Bool {
+        isHovered || (isSelected && !showsInputButton)
+    }
+
+    private var showsInputButton: Bool {
+        !isRenaming && attentionPresentation == .needsInput
+    }
+
+    private var actionsOnSecondLine: Bool {
+        showsInputButton && !singleLine
+    }
+
+    private var titleControlsWidth: CGFloat {
+        let actions = actionsOnSecondLine ? 0 : actionWidth
+        return actions + (showsInputButton ? inputWidth : 0)
+    }
+
+    private let inputWidth: CGFloat = 64
 
     private var attentionPresentation: TerminalSessionAttentionPresentation? {
         TerminalSessionAttentionPresentation(summary: attentionSummary)
@@ -135,7 +153,7 @@ struct TerminalSessionSidebarRow: View {
     private var rowBackground: Color {
         if isSelected {
             if let tabColor { return Color(nsColor: tabColor).opacity(0.20) }
-            return FlashTheme.selection
+            return FlashTheme.selection.opacity(0.86)
         }
 
         if let tabColor { return Color(nsColor: tabColor).opacity(isHovered ? 0.14 : 0.06) }
@@ -157,8 +175,18 @@ struct TerminalSessionSidebarRow: View {
     var body: some View {
         ZStack(alignment: singleLine ? .trailing : .topTrailing) {
             sessionNameControl
+            if showsInputButton {
+                inputButton
+                    .frame(height: titleHeight)
+            }
+            // Keep the input target stationary and leave room for the project
+            // name even at the minimum width. Hover actions use the task line.
             trailingControls
-                .frame(height: titleHeight)
+                .frame(height: actionsOnSecondLine ? detailHeight : titleHeight)
+                .offset(
+                    x: showsInputButton && singleLine ? -inputWidth : 0,
+                    y: actionsOnSecondLine ? titleHeight + 1 : 0
+                )
         }
         .padding(.horizontal, 8)
         .padding(.vertical, verticalInset)
@@ -167,10 +195,15 @@ struct TerminalSessionSidebarRow: View {
             RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                 .fill(rowBackground)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
-                .strokeBorder(selectionStroke, lineWidth: 1)
-        )
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Capsule()
+                    .fill(tabColor.map { Color(nsColor: $0) } ?? FlashTheme.accent)
+                    .frame(width: 2)
+                    .padding(.vertical, 4)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .contextMenu { contextMenu }
@@ -197,7 +230,7 @@ struct TerminalSessionSidebarRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(
                 [title, sessionController.sidebarLabel.toolName, attentionPresentation?.accessibilityDescription,
-                 sessionMetadata.lastInstruction, sessionController.sidebarLabel.path]
+                 sessionController.sidebarLabel.path, sessionMetadata.lastInstruction]
                     .compactMap { $0 }.joined(separator: "\n")
             )
             .accessibilityLabel("Select \(title)")
@@ -215,10 +248,12 @@ struct TerminalSessionSidebarRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     sessionTitle
-                    attentionBadge
+                    if !isRenaming, attentionPresentation == .unreadCompletion {
+                        unreadIndicator
+                    }
                 }
                 .frame(height: titleHeight)
-                .padding(.trailing, actionWidth)
+                .padding(.trailing, titleControlsWidth)
                 .layoutPriority(1)
 
                 if let subtitle {
@@ -228,7 +263,7 @@ struct TerminalSessionSidebarRow: View {
                         .lineLimit(hasInstruction ? nil : 1)
                         .truncationMode(hasInstruction ? .tail : .head)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(subtitle)
+                        .padding(.trailing, actionsOnSecondLine ? actionWidth : 0)
                 }
 
                 if showsDetails {
@@ -288,35 +323,56 @@ struct TerminalSessionSidebarRow: View {
                 .accessibilityIdentifier("\(rowIdentifier).name-field")
         } else {
             highlighted(title)
-                .font(FlashTheme.font(fontSize))
+                .font(FlashTheme.font(fontSize, weight: .medium))
                 .foregroundStyle(FlashTheme.text)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .truncationMode(sessionController.sidebarLabel.projectPath == nil ? .tail : .middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    @ViewBuilder
-    private var attentionBadge: some View {
-        if let presentation = attentionPresentation {
-            Image(systemName: presentation.systemImage)
-                .font(.system(size: 11))
-                .foregroundStyle(presentation.accentColor)
-                .help(presentation.accessibilityDescription)
-                .accessibilityLabel(presentation.accessibilityDescription)
-                .accessibilityIdentifier("\(rowIdentifier).attention")
+    private var inputButton: some View {
+        let presentation = TerminalSessionAttentionPresentation.needsInput
+        return Button {
+            TerminalWaitingPaneNavigation.focusNext(in: sessionController)
+        } label: {
+            Text(verbatim: presentation.label)
+                .font(FlashTheme.font(11, weight: .medium))
+                .foregroundStyle(FlashTheme.needsInput)
+                .lineLimit(1)
+                .frame(width: inputWidth, height: titleHeight)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .help("Focus the next pane that needs input in this session")
+        .accessibilityLabel("Focus waiting pane in \(title)")
+        .accessibilityHint(presentation.accessibilityDescription)
+        .accessibilityIdentifier("\(rowIdentifier).attention")
+    }
+
+    private var unreadIndicator: some View {
+        let presentation = TerminalSessionAttentionPresentation.unreadCompletion
+        return Image(systemName: presentation.systemImage)
+            .font(.system(size: 7))
+            .foregroundStyle(FlashTheme.completed)
+            .help(presentation.accessibilityDescription)
+            .accessibilityLabel(presentation.accessibilityDescription)
+            .accessibilityIdentifier("\(rowIdentifier).attention")
     }
 
     private var accessibilityValue: String {
         var parts: [String] = []
         if isSelected { parts.append("Selected") }
+        parts.append(sessionController.sidebarLabel.toolName)
         parts.append(activityStatusLabel)
         if let attentionPresentation {
             parts.append(attentionPresentation.accessibilityDescription)
         }
-        if let subtitle {
-            parts.append(hasInstruction ? "Last instruction: \(subtitle)" : "Working directory: \(subtitle)")
+        if let path = sessionController.sidebarLabel.path {
+            parts.append("Working directory: \(path)")
+        }
+        if let task = sessionMetadata.lastInstruction {
+            parts.append("Last instruction: \(task)")
         }
         return parts.joined(separator: ", ")
     }
@@ -331,12 +387,11 @@ struct TerminalSessionSidebarRow: View {
         }
     }
 
-    private var activityStatusSystemName: String {
+    private var activityStatusSystemName: String? {
         switch activityStatus {
-        case .ready: return "circle.fill"
+        case .ready, .completed: return nil
         case .active: return "bolt.fill"
-        case .paused: return "pause.fill"
-        case .completed: return "checkmark"
+        case .paused: return attentionPresentation == .needsInput ? nil : "pause.fill"
         case .failed: return "exclamationmark"
         }
     }
@@ -344,10 +399,10 @@ struct TerminalSessionSidebarRow: View {
     private var activityStatusColor: Color {
         switch activityStatus {
         case .ready: return Color(nsColor: .systemGray)
-        case .active: return FlashTheme.accent
-        case .paused: return Color(nsColor: .systemOrange)
-        case .completed: return Color(nsColor: .systemGreen)
-        case .failed: return Color(nsColor: .systemRed)
+        case .active: return FlashTheme.secondaryText
+        case .paused: return FlashTheme.needsInput
+        case .completed: return FlashTheme.completed
+        case .failed: return FlashTheme.failed
         }
     }
 
@@ -368,7 +423,7 @@ struct TerminalSessionSidebarRow: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if activityStatus != .ready {
+                if let activityStatusSystemName {
                     Image(systemName: activityStatusSystemName)
                         .font(.system(size: 7, weight: .bold))
                         .foregroundStyle(activityStatusColor)
@@ -430,7 +485,7 @@ struct TerminalSessionSidebarRow: View {
                 ) {
                     cancelRename(restoreTerminalFocus: true)
                 }
-            } else if isHovered || isSelected {
+            } else if showsRowActions {
                 rowActionButton(
                     systemName: "pencil",
                     help: "Rename Session",
@@ -475,7 +530,7 @@ struct TerminalSessionSidebarRow: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 10))
-                .frame(width: 20, height: 20)
+                .frame(width: 20, height: actionsOnSecondLine ? detailHeight : 20)
                 .foregroundStyle(FlashTheme.secondaryText)
                 .contentShape(Rectangle())
         }
@@ -564,15 +619,6 @@ struct TerminalSessionSidebarRow: View {
             DispatchQueue.main.async {
                 hostController.restoreTerminalFocusAfterSidebarRename()
             }
-        }
-    }
-}
-
-extension TerminalSessionAttentionPresentation {
-    var accentColor: Color {
-        switch self {
-        case .unreadCompletion: return Color(nsColor: .systemGreen)
-        case .needsInput: return Color(nsColor: .systemOrange)
         }
     }
 }

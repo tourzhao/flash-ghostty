@@ -9,6 +9,7 @@ struct SessionAttentionTrackerTests {
         let subject = CurrentValueSubject<TerminalSessionActivitySnapshot, Never>(
             .init(tool: .codex, status: .ready)
         )
+        var tool: TerminalSessionTool { subject.value.tool }
         var starts = 0
         var stops = 0
         var attentionUpdates: AnyPublisher<TerminalSessionActivitySnapshot, Never> {
@@ -42,6 +43,37 @@ struct SessionAttentionTrackerTests {
         #expect(counts == [1, 0])
         #expect(source.starts == 1)
         #expect(source.stops == 1)
+    }
+
+    @Test func navigationUsesLivePaneStateEvenBeforeSummaryPublication() {
+        let session = UUID()
+        let first = UUID()
+        let second = UUID()
+        let a = Source()
+        let b = Source()
+        let tracker = SessionAttentionTracker(
+            makeSource: { $0 == first ? a : b }, isViewed: { _ in true },
+            countDidChange: { _ in }, automaticallySchedule: false
+        )
+        defer { tracker.stop() }
+        tracker.reconcile(owners: [first: session, second: session])
+        a.send(.active)
+        b.subject.send(.init(tool: .claudeCode, status: .paused))
+        #expect(tracker.tool(surfaceID: first) == .codex)
+        #expect(tracker.tool(surfaceID: second) == .claudeCode)
+        #expect(!tracker.needsInput(surfaceID: first))
+        #expect(tracker.needsInput(surfaceID: second))
+
+        tracker.reconcile(owners: [first: session, second: UUID()])
+        #expect(tracker.tool(surfaceID: second) == .claudeCode)
+        #expect(tracker.needsInput(surfaceID: second))
+        b.subject.send(.init(tool: .terminal, status: .ready))
+        #expect(tracker.tool(surfaceID: second) == .terminal)
+        #expect(!tracker.needsInput(surfaceID: second))
+        b.send(.paused)
+        tracker.reconcile(owners: [first: session])
+        #expect(!tracker.needsInput(surfaceID: second))
+        #expect(tracker.tool(surfaceID: second) == nil)
     }
 
     @Test func unchangedOwnershipAndMovesReuseTheSubscription() {

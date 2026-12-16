@@ -83,17 +83,19 @@ final class NativeTabGroupAdapter: ObservableObject {
     private var windowsBySessionID: [SessionID: WindowBinding] = [:]
     private var sessionIDsByWindowIdentity: [ObjectIdentifier: SessionID] = [:]
     private var partitionReconciliationGeneration: UInt = 0
-    private static var presentationGeneration: UInt = 0
+    private(set) static var presentationGeneration: UInt = 0
 
     private final class PresentationRequest {
         let sessionID: SessionID
         let generation: UInt
+        let didPresent: (() -> Void)?
         weak var tabGroup: (any NativeTabGroupSelecting)?
 
-        init(sessionID: SessionID, generation: UInt, tabGroup: any NativeTabGroupSelecting) {
+        init(sessionID: SessionID, generation: UInt, tabGroup: any NativeTabGroupSelecting, didPresent: (() -> Void)?) {
             self.sessionID = sessionID
             self.generation = generation
             self.tabGroup = tabGroup
+            self.didPresent = didPresent
         }
     }
 
@@ -412,7 +414,11 @@ final class NativeTabGroupAdapter: ObservableObject {
     /// tab. Wait until the native selection is complete across an event-loop
     /// boundary before ordering its window, which can otherwise detach a tab.
     @discardableResult
-    func presentSession(_ sessionID: SessionID, in tabGroup: any NativeTabGroupSelecting) -> Bool {
+    func presentSession(
+        _ sessionID: SessionID,
+        in tabGroup: any NativeTabGroupSelecting,
+        didPresent: (() -> Void)? = nil
+    ) -> Bool {
         Self.cancelPendingPresentations()
         pendingPresentation = nil
         let generation = Self.presentationGeneration
@@ -421,7 +427,8 @@ final class NativeTabGroupAdapter: ObservableObject {
         let request = PresentationRequest(
             sessionID: sessionID,
             generation: generation,
-            tabGroup: tabGroup
+            tabGroup: tabGroup,
+            didPresent: didPresent
         )
         pendingPresentation = request
         schedulePresentation(request)
@@ -469,6 +476,9 @@ final class NativeTabGroupAdapter: ObservableObject {
                     Set(windows.map(ObjectIdentifier.init)) else { return }
             self.pendingPresentation = nil
             window.makeKeyAndOrderFront(nil)
+            if request.generation == Self.presentationGeneration, tabGroup.selectedWindow === window {
+                request.didPresent?()
+            }
         }
     }
 

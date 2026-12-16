@@ -130,4 +130,8 @@ private final class FixedRowCountDataSource: NSObject, NSTableViewDataSource {
     func numberOfRows(in tableView: NSTableView) -> Int {
         rowCount
     }
+
+    func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
+        "Row \(row)"
+    }
 }

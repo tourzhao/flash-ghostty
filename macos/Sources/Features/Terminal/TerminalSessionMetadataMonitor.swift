@@ -98,8 +98,21 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         Int32, @escaping @MainActor @Sendable (String?) -> Void
     ) -> Void
 
-    @Published private(set) var dynamicTitle = ""
-    @Published private(set) var foregroundProcessName: String?
+    // Raw PTY updates still reach the controller, but spinner frames should
+    // only invalidate sidebar rows when their displayed state changes.
+    private(set) var dynamicTitle = "" {
+        didSet {
+            if processTool == nil { detectedTool = .detect(fromDynamicTitle: dynamicTitle) }
+        }
+    }
+    private(set) var foregroundProcessName: String? {
+        didSet {
+            processTool = .foregroundTool(for: foregroundProcessName)
+            detectedTool = processTool ?? .detect(fromDynamicTitle: dynamicTitle)
+        }
+    }
+    private var processTool: TerminalSessionTool?
+    private var detectedTool: TerminalSessionTool = .terminal
     @Published private(set) var tool: TerminalSessionTool = .terminal
     @Published private(set) var activityStatus: TerminalSessionActivityStatus = .ready
     @Published private(set) var activitySnapshot = TerminalSessionActivitySnapshot(
@@ -153,6 +166,8 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     private var visibleContentsTrailingRefresh: DispatchWorkItem?
     private var deferredInstructionCapture = DeferredInstructionCaptureState()
     private var refreshThrottle = SessionMetadataRefreshThrottle()
+    /// Remain registered while suspended without keeping the timer running.
+    weak var refreshScheduler: TerminalSessionMetadataRefreshScheduler?
 
     init(
         processLookup: ProcessLookup? = nil,
@@ -176,10 +191,24 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         }
     }
 
-    private var awaitsProcessIdentity: Bool {
-        guard bindingSource?.sessionMetadataSurfaceID != nil else { return false }
-        guard let processID = bindingSource?.sessionMetadataForegroundPID else { return true }
-        return processID != acceptedProcessID
+    // Sample once per event or timer tick. Asynchronous completions must take
+    // a fresh sample before attributing their results to the current binding.
+    private struct ProcessSample {
+        let generation: UInt
+        let surfaceID: UUID?
+        let processID: Int32?
+
+        func awaitsIdentity(acceptedProcessID: Int32?) -> Bool {
+            surfaceID != nil && (processID == nil || processID != acceptedProcessID)
+        }
+    }
+
+    private var currentProcess: ProcessSample {
+        ProcessSample(
+            generation: processLookupGeneration,
+            surfaceID: bindingSource?.sessionMetadataSurfaceID,
+            processID: bindingSource?.sessionMetadataForegroundPID
+        )
     }
 
     var boundSurface: Ghostty.SurfaceView? { surface }
@@ -270,18 +299,10 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
 
                 let isInitial = isInitialProgressSample
                 isInitialProgressSample = false
-                // A surface retains progress for display after a process exits.
-                // Replay its bootstrap sample only when the PID recorded at
-                // emission still matches; otherwise wait for fresh evidence.
-                if isInitial && awaitsProcessIdentity &&
-                    bindingSource?.sessionMetadataProgressProcessID != bindingSource?.sessionMetadataForegroundPID {
-                    return
-                }
-
                 // Surface progress reports expire for display cleanup. A nil
                 // value is not a protocol-level completion event.
                 guard let incomingReport else { return }
-                activityEvent(progress: incomingReport)
+                activityEvent(progress: incomingReport, isInitialProgress: isInitial)
             }
             .store(in: &surfaceCancellables)
 
@@ -323,7 +344,9 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
 
         let wasSuspended = refreshThrottle.mode == .suspended
         let shouldRefreshImmediately = refreshThrottle.update(mode: nextMode)
-        TerminalSessionMetadataRefreshScheduler.shared.refreshContextDidChange()
+        if wasSuspended || nextMode == .suspended {
+            refreshScheduler?.refreshContextDidChange(self)
+        }
         if nextMode == .suspended {
             // Without a visible sidebar or attention consumer, no renderer-
             // backed metadata is needed.
@@ -358,6 +381,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         bindingSource = nil
         surface = nil
         _ = refreshThrottle.update(mode: .suspended)
+        refreshScheduler?.unregister(self)
         invalidateVisibleContentsReads()
         deferredInstructionCapture.reset()
     }
@@ -389,29 +413,37 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         allowClaudeSnapshotReuse: Bool,
         defersVisibleContentsRefresh: Bool = false
     ) {
+        let process = currentProcess
         refreshActivityStatus(
+            process: process,
             allowClaudeSnapshotReuse: allowClaudeSnapshotReuse,
             defersVisibleContentsRefresh: defersVisibleContentsRefresh
         )
-
-        requestProcessLookup()
+        requestProcessLookup(process)
     }
 
     /// Events perform only the cheap PID check synchronously. Attribution
     /// remains off-main and coalesced, while semantic evidence is retained for
     /// fast rounds that can end before the lookup returns.
-    private func activityEvent(progress: Ghostty.Action.ProgressReport? = nil) {
-        if awaitsProcessIdentity {
+    private func activityEvent(
+        progress: Ghostty.Action.ProgressReport? = nil,
+        isInitialProgress: Bool = false
+    ) {
+        let process = currentProcess
+        if process.awaitsIdentity(acceptedProcessID: acceptedProcessID) {
             // An unavailable PID is not evidence of a provider transition. Keep
             // already-attributed observations, but do not attach this event to
             // the last PID merely because it was the most recently visible one.
-            guard let processID = bindingSource?.sessionMetadataForegroundPID else { return }
+            guard let processID = process.processID else { return }
+            // A surface retains progress after a process exits. Only replay a
+            // bootstrap report if it was emitted by this foreground process.
+            if isInitialProgress && bindingSource?.sessionMetadataProgressProcessID != processID { return }
             preparePendingActivity(processID: processID)
             if progress != nil { progressTitleRevision = titleRevision }
             pendingProcessActivity?.observe(
                 title: dynamicTitle, progressReport: progress, observedAt: now()
             )
-            requestProcessLookup()
+            requestProcessLookup(process)
             return
         }
 
@@ -420,7 +452,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         progressReport = TerminalSessionActivityClassifier.retainedProgressReport(
             current: progressReport, incoming: progress
         )
-        refreshActivityStatus()
+        refreshActivityStatus(process: process)
     }
 
     private func preparePendingActivity(processID: Int32) {
@@ -435,10 +467,11 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         deferredInstructionCapture.reset()
     }
 
-    private func requestProcessLookup() {
-        guard !processLookupIsInFlight,
-              let surfaceID = bindingSource?.sessionMetadataSurfaceID,
-              let processID = bindingSource?.sessionMetadataForegroundPID else { return }
+    private func requestProcessLookup(_ process: ProcessSample) {
+        // A synchronous status subscriber can stop or rebind this monitor.
+        guard process.generation == processLookupGeneration, !processLookupIsInFlight,
+              let surfaceID = process.surfaceID,
+              let processID = process.processID else { return }
 
         let lookupUptime = now()
         guard processLookupThrottle.shouldLookup(
@@ -446,7 +479,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             now: lookupUptime
         ) else { return }
 
-        if awaitsProcessIdentity {
+        if processID != acceptedProcessID {
             preparePendingActivity(processID: processID)
         }
 
@@ -459,12 +492,12 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
 
         lookupProcess(request.processID) { [weak self] processName in
             guard let self else { return }
-            let currentProcessID = bindingSource?.sessionMetadataForegroundPID
+            let current = currentProcess
 
             switch request.disposition(
                 currentGeneration: processLookupGeneration,
-                currentSurfaceID: bindingSource?.sessionMetadataSurfaceID,
-                currentProcessID: currentProcessID
+                currentSurfaceID: current.surfaceID,
+                currentProcessID: current.processID
             ) {
             case .discard:
                 return
@@ -473,7 +506,8 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                 // The surface stayed bound while its foreground process
                 // changed. Reject the old ancestry result and immediately
                 // resolve the current PID instead of waiting for another tick.
-                refresh()
+                refreshActivityStatus(process: current)
+                requestProcessLookup(current)
                 return
             case .accept:
                 processLookupIsInFlight = false
@@ -483,12 +517,13 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             // A successful ordinary-shell result clears provider attention.
             if let processName {
                 processLookupThrottle.accept(processID: request.processID, now: now())
-                acceptProcessIdentity(processName, processID: request.processID)
+                acceptProcessIdentity(processName, process: current)
             }
         }
     }
 
-    private func acceptProcessIdentity(_ name: String, processID: Int32) {
+    private func acceptProcessIdentity(_ name: String, process: ProcessSample) {
+        guard let processID = process.processID else { return }
         let pending = pendingProcessActivity?.processID == processID ? pendingProcessActivity : nil
         pendingProcessActivity = nil
         acceptedProcessID = processID
@@ -499,7 +534,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         // Settle the provider without emitting a speculative intermediate
         // completion or approval. Replay only the last round's minimal evidence,
         // never old titles or historical instruction-capture work.
-        refreshActivityStatus(allowClaudeSnapshotReuse: false, publishesSnapshot: false)
+        refreshActivityStatus(process: process, publishesSnapshot: false)
         var replayObservedActivity = false
         if let pending {
             progressReport = pending.retainedProgress(for: tool)
@@ -512,7 +547,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                 activitySnapshot = snapshot
             }
         }
-        refreshActivityStatus(allowClaudeSnapshotReuse: false)
+        refreshActivityStatus(process: process)
         if replayObservedActivity { scheduleLastInstructionCapture() }
     }
 
@@ -636,10 +671,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                 self.visibleContentsTrailingRefresh = nil
                 guard self.refreshThrottle.mode.allowsVisibleContentsReads,
                       let surface = self.surface,
-                      TerminalSessionTool.detect(
-                        fromDynamicTitle: self.dynamicTitle,
-                        foregroundProcessName: self.foregroundProcessName
-                      ) == .claudeCode else {
+                      self.detectedTool == .claudeCode else {
                     self.claudeRequestState.reset()
                     return
                 }
@@ -708,10 +740,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                         if !defersVisibleContentsRefresh,
                            let currentSurface = self.surface,
                            currentSurface.id == surfaceID,
-                           TerminalSessionTool.detect(
-                            fromDynamicTitle: dynamicTitle,
-                            foregroundProcessName: foregroundProcessName
-                           ) == .claudeCode {
+                           detectedTool == .claudeCode {
                             scheduleClaudeAnalysisRead(
                                 from: currentSurface,
                                 purpose: .status
@@ -733,6 +762,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                     storeLastInstruction(analysis.lastInstruction)
                 }
                 refreshActivityStatus(
+                    process: currentProcess,
                     allowClaudeSnapshotReuse: true,
                     providedClaudeAnalysis: analysis
                 )
@@ -748,12 +778,8 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     }
 
     private func captureLastInstruction() {
-        guard capturesInstructions, !awaitsProcessIdentity else { return }
-        let detectedTool = TerminalSessionTool.detect(
-            fromDynamicTitle: dynamicTitle,
-            foregroundProcessName: foregroundProcessName
-        )
-        guard detectedTool != .terminal, surface != nil else { return }
+        guard capturesInstructions, detectedTool != .terminal, surface != nil,
+              !currentProcess.awaitsIdentity(acceptedProcessID: acceptedProcessID) else { return }
 
         deferredInstructionCapture.markDeferred()
         retryPendingInstructionCapture(
@@ -774,10 +800,6 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         guard let captureID = deferredInstructionCapture.pendingID,
               let surface else { return }
 
-        let detectedTool = TerminalSessionTool.detect(
-            fromDynamicTitle: dynamicTitle,
-            foregroundProcessName: foregroundProcessName
-        )
         let purpose = SessionContentsRequestState.Purpose
             .instructionCapture(captureID)
         switch detectedTool {
@@ -824,10 +846,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                 self.visibleContentsTrailingRefresh = nil
                 guard self.refreshThrottle.mode.allowsVisibleContentsReads,
                       let surface = self.surface,
-                      TerminalSessionTool.detect(
-                        fromDynamicTitle: self.dynamicTitle,
-                        foregroundProcessName: self.foregroundProcessName
-                      ) == .codex else {
+                      self.detectedTool == .codex else {
                     self.codexRequestState.reset()
                     return
                 }
@@ -866,10 +885,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                       let analysis,
                       visibleContentsReadGeneration == sourceGeneration,
                       self.surface?.id == surfaceID,
-                      TerminalSessionTool.detect(
-                        fromDynamicTitle: dynamicTitle,
-                        foregroundProcessName: foregroundProcessName
-                      ) == .codex else { return }
+                      detectedTool == .codex else { return }
 
                 let completion = codexRequestState.complete(
                     requestID: request.id,
@@ -925,6 +941,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     }
 
     private func refreshActivityStatus(
+        process: ProcessSample,
         allowClaudeSnapshotReuse: Bool = false,
         defersVisibleContentsRefresh: Bool = false,
         providedClaudeAnalysis: TerminalSessionVisibleContentsAnalysis? = nil,
@@ -932,15 +949,12 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     ) {
         // Cached provider identity must never label a new PID's events. A
         // shell/editor can emit the same generic OSC progress as an agent.
-        guard !awaitsProcessIdentity else { return }
+        guard process.generation == processLookupGeneration,
+              !process.awaitsIdentity(acceptedProcessID: acceptedProcessID) else { return }
         // Every path, including a deferred screen read after a provider change,
         // publishes only the final coherent pair. Async reads reenter here.
         defer { if publishesSnapshot { publishActivitySnapshot() } }
 
-        let detectedTool = TerminalSessionTool.detect(
-            fromDynamicTitle: dynamicTitle,
-            foregroundProcessName: foregroundProcessName
-        )
         if tool != detectedTool {
             // Structured reports are scoped to the provider process that
             // emitted them. Do not carry a crashed/exited agent's last report
@@ -961,23 +975,26 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             }
         }
 
-        var currentProgressReport = progressReport
         var currentAnalysis = providedClaudeAnalysis
-        let contentIndependentStatus =
-            TerminalSessionActivityClassifier.statusWithoutVisibleContentsIfDefinitive(
-                tool: detectedTool,
-                dynamicTitle: dynamicTitle,
-                progressReport: currentProgressReport,
-                previous: activityStatus
-            )
         let requiresVisibleContents =
             TerminalSessionActivityClassifier.requiresVisibleContentsFallback(
                 tool: detectedTool,
-                progressReport: currentProgressReport
+                progressReport: progressReport
             )
+        // Only preflight titles when the result can avoid a screen read.
+        // Reuse definitive results to avoid a second pass over spinner titles.
+        var definitiveStatus: TerminalSessionActivityStatus?
+        if requiresVisibleContents {
+            definitiveStatus = TerminalSessionActivityClassifier.statusWithoutVisibleContentsIfDefinitive(
+                tool: detectedTool,
+                dynamicTitle: dynamicTitle,
+                progressReport: progressReport,
+                previous: activityStatus
+            )
+        }
         let requiresSnapshot = SessionContentsRefreshPolicy.requiresSnapshot(
             forStatusFallback: requiresVisibleContents,
-            contentIndependentStatus: contentIndependentStatus
+            contentIndependentStatus: definitiveStatus
         )
 
         if requiresSnapshot {
@@ -993,7 +1010,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                 lastClaudeVisibleContentsRefreshUptime = nil
                 // Structured progress and active spinner titles remain
                 // authoritative even while active-screen reads are deferred.
-                guard contentIndependentStatus != nil else { return }
+                guard definitiveStatus != nil else { return }
             }
         }
 
@@ -1005,7 +1022,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         // Completed and failed are latched structured events. A later explicit
         // provider signal starts a new turn even if the surface still retains
         // its previous remove/error report during display cleanup.
-        if let report = currentProgressReport,
+        if let report = progressReport,
            report.state == .remove || report.state == .error,
            progressTitleRevision != titleRevision || currentAnalysis?.requiresUserInput == true {
             let providerStatus = TerminalSessionActivityClassifier.status(
@@ -1017,14 +1034,14 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             )
             if providerStatus == .active || providerStatus == .paused {
                 progressReport = nil
-                currentProgressReport = nil
+                definitiveStatus = providerStatus
             }
         }
 
-        let nextStatus = TerminalSessionActivityClassifier.status(
+        let nextStatus = definitiveStatus ?? TerminalSessionActivityClassifier.status(
             tool: detectedTool,
             dynamicTitle: dynamicTitle,
-            progressReport: currentProgressReport,
+            progressReport: progressReport,
             visibleContentsAnalysis: analysis,
             previous: activityStatus
         )

@@ -3,6 +3,7 @@ import Foundation
 
 @MainActor
 protocol SessionAttentionSource: AnyObject {
+    var tool: TerminalSessionTool { get }
     var attentionUpdates: AnyPublisher<TerminalSessionActivitySnapshot, Never> { get }
     func startAttentionMonitoring()
     func stopAttentionMonitoring()
@@ -59,6 +60,16 @@ final class SessionAttentionTracker {
 
     var count: Int { projection.count }
     var sessionSummaries: [UUID: SessionAttentionSummary] { projection.sessionSummaries }
+
+    func needsInput(surfaceID: UUID) -> Bool {
+        state.needsInput(surfaceID: surfaceID)
+    }
+
+    /// Reuse the per-pane process attribution, including a shell overriding a
+    /// stale agent title. An unregistered pane has no process evidence yet.
+    func tool(surfaceID: UUID) -> TerminalSessionTool? {
+        registrations[surfaceID]?.source.tool
+    }
 
     private var projection: SessionAttentionState.Projection {
         if let cachedProjection, cachedProjection.revision == state.revision {

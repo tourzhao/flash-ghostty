@@ -45,9 +45,11 @@ struct TerminalSessionSidebar: View {
     var body: some View {
         let sessions = sessionControllers
         let query = workspace.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sources = SearchSources(sessions: query.isEmpty ? [] : sessions)
-        let visibleSessions = query.isEmpty ? sessions : sessions.filter { session in
-            search.matches(ObjectIdentifier(session), query: query, label: session.sidebarLabel)
+        let sources = SearchSources(sessions: sessions)
+        let labels = sessions.map(\.sidebarLabel)
+        let projectTitles = TerminalSessionSidebarLabel.projectTitles(for: labels)
+        let visibleSessions = zip(sessions, labels).compactMap { session, label in
+            search.matches(ObjectIdentifier(session), query: query, label: label) ? session : nil
         }
 
         VStack(spacing: 0) {
@@ -56,7 +58,7 @@ struct TerminalSessionSidebar: View {
             if visibleSessions.isEmpty {
                 emptySearchResult
             } else {
-                sessionList(visibleSessions, all: sessions, searchQuery: query)
+                sessionList(visibleSessions, all: sessions, projectTitles: projectTitles, searchQuery: query)
             }
         }
         .onAppear { observeSearch(sources) }
@@ -81,7 +83,12 @@ struct TerminalSessionSidebar: View {
         let rowHeight: Double
     }
 
-    private func sessionList(_ visible: [TerminalController], all: [TerminalController], searchQuery: String) -> some View {
+    private func sessionList(
+        _ visible: [TerminalController],
+        all: [TerminalController],
+        projectTitles: [String: String],
+        searchQuery: String
+    ) -> some View {
         let index = visible.firstIndex(where: controller.isSessionSelectedFromSidebar) ?? 0
         let target = RevealTarget(id: visible[index].sessionID, index: index, rowHeight: effectiveSessionRowHeight)
         return ScrollViewReader { proxy in
@@ -93,6 +100,7 @@ struct TerminalSessionSidebar: View {
                             sessionController: session,
                             sessionMetadata: session.sessionMetadata,
                             allControllers: all,
+                            projectTitles: projectTitles,
                             isSelected: controller.isSessionSelectedFromSidebar(session),
                             fontSize: effectiveSessionFontSize,
                             rowHeight: effectiveSessionRowHeight,
@@ -305,8 +313,8 @@ struct TerminalSessionSidebar: View {
         }
     }
 
-    /// Filtered-out rows aren't mounted. Subscribe to searchable fields once
-    /// per controller while filtering, even as the query changes.
+    /// A hidden row can change another project's title or start matching a
+    /// search. Keep one subscription per tab on the mounted sidebar only.
     private func observeSearch(_ sources: SearchSources) {
         search.retainSources(sources.sessions.map(ObjectIdentifier.init))
         for session in sources.sessions {

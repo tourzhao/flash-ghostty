@@ -675,7 +675,8 @@ final class FlashSessionTabCoordinator: FlashNativeTabGroupObservationSubscriber
     @discardableResult
     func focusSafely(
         _ targetWindow: NSWindow,
-        in confirmedTabGroup: NSWindowTabGroup? = nil
+        in confirmedTabGroup: NSWindowTabGroup? = nil,
+        didPresent: (() -> Void)? = nil
     ) -> Bool {
         let targetController = targetWindow.windowController as? TerminalController
         let targetCoordinator = targetController?.flashSessionTabCoordinator
@@ -706,10 +707,12 @@ final class FlashSessionTabCoordinator: FlashNativeTabGroupObservationSubscriber
             guard let tabGroup, let targetCoordinator else { return false }
             return targetCoordinator.adapter.presentSession(
                 targetCoordinator.sessionID,
-                in: tabGroup
+                in: tabGroup,
+                didPresent: didPresent
             )
         case .orderWindow:
             NativeTabGroupAdapter.presentStandaloneWindow(targetWindow)
+            didPresent?()
             return true
         case .reject:
             NativeTabGroupAdapter.cancelPendingPresentations()

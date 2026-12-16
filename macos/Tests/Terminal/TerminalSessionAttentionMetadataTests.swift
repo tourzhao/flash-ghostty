@@ -4,6 +4,17 @@ import Testing
 @testable import Ghostty
 
 struct SessionVisibleContentsAnalysisCacheTests {
+    @Test func claudeWaitingStatusMustBeAStatusLine() {
+        func requiresInput(_ contents: String) -> Bool {
+            TerminalSessionVisibleContentsAnalyzer.analyze(tool: .claudeCode, visibleContents: contents).requiresUserInput
+        }
+        #expect(requiresInput("● Waiting for your input…"))
+        #expect(requiresInput("Previous output\nClaude is waiting for your input."))
+        #expect(!requiresInput("No longer waiting for your input. Done."))
+        #expect(!requiresInput("❯ Explain the phrase ‘waiting for your input’"))
+        #expect(requiresInput("No longer waiting for your input.\nClaude needs your permission"))
+    }
+
     @Test func consumersShareAnalysisAndChangedTextOrToolIsReanalyzed() {
         let cache = SessionVisibleContentsAnalysisCache()
         let surfaceID = UUID()

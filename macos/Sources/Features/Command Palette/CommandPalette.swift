@@ -11,6 +11,8 @@ struct CommandOption: Identifiable, Hashable {
     let subtitle: String?
     /// Tooltip text shown on hover.
     let description: String?
+    /// An exact alias should win over incidental matches such as a shell title.
+    fileprivate let aliases: [String]
     /// Keyboard shortcut symbols to display.
     let symbols: [String]?
     /// SF Symbol name for the leading icon.
@@ -36,6 +38,7 @@ struct CommandOption: Identifiable, Hashable {
         kind: Kind = .action,
         subtitle: String? = nil,
         description: String? = nil,
+        aliases: [String] = [],
         symbols: [String]? = nil,
         leadingIcon: String? = nil,
         leadingColor: Color? = nil,
@@ -48,6 +51,7 @@ struct CommandOption: Identifiable, Hashable {
         self.title = title
         self.subtitle = subtitle
         self.description = description
+        self.aliases = aliases
         self.symbols = symbols
         self.leadingIcon = leadingIcon
         self.leadingColor = leadingColor
@@ -484,7 +488,7 @@ extension String {
 extension Collection where Element == CommandOption {
     /// Filters to the options matching `query` and ranks them best-first while
     /// maintaining original order: a closer leading color match always wins,
-    /// then a title match beats a subtitle match beats a description match.
+    /// then an exact alias, title, subtitle and description, in that order.
     func filteredAndSorted(query: String) -> [Element] {
         var matcher = PaletteMatcher(query: query)
         return compactMap { matcher.match($0) }
@@ -501,7 +505,7 @@ private struct CommandOptionMatch {
     /// How closely the option's leading color matches a color name in the
     /// query, from 0 (no match) to 1 (exact).
     let colorScore: Double
-    /// Which text field matched, ranked: title (3), subtitle (2),
+    /// Which text field matched, ranked: exact alias (4), title (3), subtitle (2),
     /// description (1), none (0).
     let textScore: Int
 }
@@ -519,7 +523,9 @@ private struct PaletteMatcher {
 
     mutating func match(_ option: CommandOption) -> CommandOptionMatch? {
         let colorScore = colorMatchScore(for: option.leadingColor)
-        let textScore: Int = if matches(option.title, initials: option.titleInitials) {
+        let textScore: Int = if option.aliases.contains(where: { $0.caseInsensitiveCompare(query) == .orderedSame }) {
+            4
+        } else if matches(option.title, initials: option.titleInitials) {
             3
         } else if matches(option.subtitle, initials: option.subtitleInitials) {
             2

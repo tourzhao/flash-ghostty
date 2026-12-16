@@ -6,10 +6,13 @@ extension TerminalSessionTool {
         fromDynamicTitle title: String,
         foregroundProcessName: String? = nil
     ) -> Self {
-        TerminalSessionMetadataProviders.tool(
-            dynamicTitle: title,
-            foregroundProcessName: foregroundProcessName
-        )
+        foregroundTool(for: foregroundProcessName) ?? TerminalSessionMetadataProviders.tool(dynamicTitle: title)
+    }
+
+    /// A shell or editor overrides stale agent titles. Return nil to allow
+    /// title matching for a missing name or a shared runtime such as Node.
+    static func foregroundTool(for name: String?) -> Self? {
+        TerminalSessionMetadataProviders.foregroundTool(name)
     }
 }
 
@@ -88,7 +91,7 @@ final class SessionVisibleContentsAnalysisCache: @unchecked Sendable {
 private protocol TerminalSessionMetadataProvider {
     var tool: TerminalSessionTool { get }
 
-    func matches(dynamicTitle: String, foregroundProcessName: String?) -> Bool
+    func matches(normalizedTitle: String) -> Bool
 
     func status(
         dynamicTitle: String,
@@ -110,15 +113,7 @@ private struct CodexSessionMetadataProvider: TerminalSessionMetadataProvider {
         "thinking",
     ]
 
-    func matches(dynamicTitle: String, foregroundProcessName: String?) -> Bool {
-        if let foregroundTool = TerminalSessionMetadataProviders
-            .foregroundTool(foregroundProcessName) {
-            return foregroundTool == tool
-        }
-        guard TerminalSessionMetadataProviders
-            .allowsTitleFallback(foregroundProcessName) else { return false }
-
-        let title = TerminalSessionMetadataProviders.normalizedTitle(dynamicTitle)
+    func matches(normalizedTitle title: String) -> Bool {
         return title == "codex" || title.hasPrefix("codex ")
     }
 
@@ -156,20 +151,10 @@ private struct ClaudeCodeSessionMetadataProvider: TerminalSessionMetadataProvide
 
     private static let spinnerFrames = Set("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
 
-    func matches(dynamicTitle: String, foregroundProcessName: String?) -> Bool {
-        if let foregroundTool = TerminalSessionMetadataProviders
-            .foregroundTool(foregroundProcessName) {
-            return foregroundTool == tool
-        }
-        guard TerminalSessionMetadataProviders
-            .allowsTitleFallback(foregroundProcessName) else { return false }
-
-        let titleWords = TerminalSessionMetadataProviders.words(in: dynamicTitle)
-        let title = TerminalSessionMetadataProviders.normalizedTitle(dynamicTitle)
-        return title == "claude" || title == "claude-code" ||
-            titleWords.elementsEqual(["claude", "code"]) ||
-            (titleWords.suffix(2).elementsEqual(["claude", "code"]) &&
-                titleWords.count <= 3)
+    func matches(normalizedTitle title: String) -> Bool {
+        if title == "claude" || title == "claude-code" { return true }
+        let titleWords = TerminalSessionMetadataProviders.words(in: title)
+        return titleWords.count <= 3 && titleWords.suffix(2).elementsEqual(["claude", "code"])
     }
 
     func status(
@@ -208,8 +193,17 @@ private struct ClaudeCodeSessionMetadataProvider: TerminalSessionMetadataProvide
 
         guard !tail.isEmpty else { return false }
 
+        // A response can quote or negate this sentence. Accept the standalone
+        // status (including CLI decorations), not arbitrary prose containing it.
+        if tail.contains("waiting for your input"), tail.split(separator: "\n").contains(where: { line in
+            switch line.trimmingCharacters(in: .init(charactersIn: " \t.…:│┃●⏺◉⚠️")) {
+            case "waiting for your input", "claude is waiting for your input", "claude code is waiting for your input":
+                return true
+            default: return false
+            }
+        }) { return true }
+
         if tail.contains("claude needs your permission") ||
-            tail.contains("waiting for your input") ||
             tail.contains("would you like to proceed?") ||
             tail.contains("allow for this session") ||
             tail.contains("yes, and don't ask again") ||
@@ -232,16 +226,10 @@ private enum TerminalSessionMetadataProviders {
         ClaudeCodeSessionMetadataProvider(),
     ]
 
-    static func tool(
-        dynamicTitle: String,
-        foregroundProcessName: String?
-    ) -> TerminalSessionTool {
-        providers.first {
-            $0.matches(
-                dynamicTitle: dynamicTitle,
-                foregroundProcessName: foregroundProcessName
-            )
-        }?.tool ?? .terminal
+    static func tool(dynamicTitle: String) -> TerminalSessionTool {
+        guard !dynamicTitle.isEmpty else { return .terminal }
+        let title = dynamicTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return providers.first { $0.matches(normalizedTitle: title) }?.tool ?? .terminal
     }
 
     static func status(
@@ -272,8 +260,9 @@ private enum TerminalSessionMetadataProviders {
     static func foregroundTool(_ value: String?) -> TerminalSessionTool? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return nil }
-        let url = URL(fileURLWithPath: value)
-        let executableWords = words(in: url.lastPathComponent)
+        let path = value.contains("/") ? URL(fileURLWithPath: value, isDirectory: false) : nil
+        let executable = (path?.lastPathComponent ?? value).lowercased()
+        let executableWords = words(in: executable)
         if executableWords.contains("codex") { return .codex }
         if executableWords.contains("claude") { return .claudeCode }
 
@@ -281,40 +270,25 @@ private enum TerminalSessionMetadataProviders {
         // `share/<provider>/versions`. Restrict this fallback to the distribution
         // layout: arbitrary path components such as `/Users/claude` are not
         // provider evidence.
-        let pathComponents = url.pathComponents.map { $0.lowercased() }
-        if pathComponents.count >= 3 {
+        if let pathComponents = path?.pathComponents, pathComponents.count >= 3 {
             for index in 1..<(pathComponents.count - 1) {
-                guard pathComponents[index - 1] == "share",
-                      pathComponents[index + 1] == "versions" else { continue }
-                switch pathComponents[index] {
+                guard pathComponents[index - 1].lowercased() == "share",
+                      pathComponents[index + 1].lowercased() == "versions" else { continue }
+                switch pathComponents[index].lowercased() {
                 case "codex": return .codex
                 case "claude": return .claudeCode
                 default: continue
                 }
             }
         }
-        return nil
-    }
-
-    /// Node-based agent CLIs often expose only their runtime as the foreground
-    /// process. In that case a strict, provider-owned terminal title is the best
-    /// available evidence. Ordinary shells and editors remain authoritative so
-    /// a stale title cannot keep an agent icon after the agent exits.
-    static func allowsTitleFallback(_ value: String?) -> Bool {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !value.isEmpty else { return true }
-        let executable = URL(fileURLWithPath: value).lastPathComponent.lowercased()
-        return ["node", "nodejs", "npm", "npx", "bun", "deno"].contains(executable)
-    }
-
-    static func normalizedTitle(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch executable {
+        case "node", "nodejs", "npm", "npx", "bun", "deno": return nil
+        default: return .terminal
+        }
     }
 
     static func words(in value: String) -> [Substring] {
-        value
-            .lowercased()
-            .split { !$0.isLetter && !$0.isNumber }
+        value.split { !$0.isLetter && !$0.isNumber }
     }
 
     static func idleStatus(

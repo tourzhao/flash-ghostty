@@ -10,6 +10,101 @@ import SwiftUI
 @testable import Ghostty
 
 struct CommandPaletteFilterTests {
+    @MainActor
+    @Test func waitingPaneActionMatchesStatusAndTaskLanguage() {
+        var submitted = false
+        let jump = TerminalWaitingPaneNavigation.command { submitted = true }
+        for query in ["actions:waiting", "needs input", "Jump to Next Session", "Needing Input"] {
+            #expect(PaletteSearch(query).results(in: [jump]) == [jump])
+        }
+        #expect(PaletteSearch("sessions:waiting").results(in: [jump]).isEmpty)
+        #expect(!submitted)
+        jump.action()
+        #expect(submitted)
+    }
+
+    @MainActor
+    @Test func exactWaitingAliasesBeatIncidentalSessionMatches() {
+        let busy = CommandOption(title: "Focus: api", kind: .session, description: "Waiting · Codex") {}
+        let project = CommandOption(title: "Focus: Waiting", kind: .session) {}
+        let approval = CommandOption(title: "Focus: web", kind: .session, subtitle: "Pane 2 · Needs input") {}
+        let jump = TerminalWaitingPaneNavigation.command {}
+        let options = sortedTerminalPaletteOptions([busy, project, approval, jump])
+        for query in ["waiting", "  WaItInG ", "needs input", "actions:waiting"] {
+            #expect(PaletteSearch(query).results(in: options).first == jump)
+        }
+        #expect(PaletteSearch("sessions:waiting").results(in: options) == [project, busy])
+        #expect(PaletteSearch("sessions:needs input").results(in: options) == [approval])
+        #expect(PaletteSearch("wait").results(in: options).first == project)
+    }
+
+    @Test func jumpOptionsUseEachPanesOwnProjectAndTool() {
+        func pane(_ index: Int, _ path: String?, _ tool: TerminalSessionTool, name: String? = nil) -> TerminalPalettePane {
+            TerminalPalettePane(
+                titleOverride: name, terminalTitle: "Working", pwd: path, paneNumber: index, usesSidebar: true, tool: tool
+            )
+        }
+        let panes = [
+            pane(1, "/work/api", .codex), pane(2, "/work/web", .claudeCode),
+            pane(1, "/other/api", .terminal), pane(2, "/other/web", .terminal, name: "  My Shell  "),
+            pane(3, nil, .claudeCode)
+        ]
+        let titles = TerminalSessionSidebarLabel.projectTitles(for: panes.compactMap(\.sidebarLabel))
+        let options = panes.map { $0.option(projectTitles: titles) {} }
+        #expect(options.map(\.title) == ["Focus: work/api", "Focus: web", "Focus: other/api", "Focus: My Shell", "Focus: Claude Code"])
+        #expect(options[1].subtitle == "Pane 2 · /work/web")
+        #expect(options[4].subtitle == "Pane 3")
+        #expect(PaletteSearch("sessions:codex").results(in: options) == [options[0]])
+        #expect(PaletteSearch("sessions:claude").results(in: options) == [options[4], options[1]])
+    }
+
+    @Test func blockedWaitingPanesDoNotPreventForwardOrWrappedJumps() {
+        let current = NSObject()
+        let blocked = NSObject()
+        let waiting = NSObject()
+        func jump(_ panes: [NSObject]) -> NSObject? {
+            TerminalWaitingPaneNavigation.next(
+                after: current, in: panes, canPresent: { $0 !== blocked }, needsInput: { $0 !== current }
+            )
+        }
+        #expect(jump([current, blocked, waiting]) === waiting)
+        #expect(jump([waiting, current, blocked]) === waiting)
+        #expect(jump([current, blocked]) == nil)
+    }
+
+    @Test func waitingPaneNavigationFollowsSplitOrderThenWraps() {
+        let shell = NSObject()
+        let first = NSObject()
+        let second = NSObject()
+        let otherTab = NSObject()
+        let panes = [first, shell, second, otherTab]
+        func next(_ current: NSObject?) -> NSObject? {
+            TerminalWaitingPaneNavigation.next(after: current, in: panes) { $0 !== shell }
+        }
+        #expect(next(first) === second)
+        #expect(next(shell) === second)
+        #expect(next(second) === otherTab)
+        #expect(next(otherTab) === first)
+        #expect(next(nil) === first)
+        #expect(next(NSObject()) === first)
+    }
+
+    @Test func waitingPaneNavigationNeverSelectsAResumedOrUnrelatedPane() {
+        let current = NSObject()
+        let sibling = NSObject()
+        var waiting = [current, sibling]
+        func next(in panes: [NSObject]) -> NSObject? {
+            TerminalWaitingPaneNavigation.next(after: current, in: panes) { waiting.contains($0) }
+        }
+        #expect(next(in: []) == nil)
+        #expect(next(in: [current, sibling]) === sibling)
+        waiting = [current]
+        #expect(next(in: [current, sibling]) === current)
+        #expect(next(in: [sibling]) == nil)
+        waiting = []
+        #expect(next(in: [current, sibling]) == nil)
+    }
+
     @Test func scopeOnlyFiltersKeepOriginalOrder() {
         let first = CommandOption(title: "Focus: B", kind: .session) {}
         let action = option(title: "Focus: Next Pane")

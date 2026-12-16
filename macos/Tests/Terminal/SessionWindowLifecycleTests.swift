@@ -33,8 +33,14 @@ struct SessionWindowLifecycleTests {
         let fixture = PresentationFixture()
         fixture.group.defersSelection = true
 
-        #expect(fixture.adapter.presentSession(fixture.secondID, in: fixture.group))
+        var paneFocusCount = 0
+        let accepted = fixture.adapter.presentSession(fixture.secondID, in: fixture.group) {
+            paneFocusCount += 1
+            #expect(fixture.second.becameKey)
+        }
+        #expect(accepted)
         await nextMainQueueTurn()
+        #expect(paneFocusCount == 0)
         #expect(fixture.first.presentationCount == 0)
         #expect(fixture.second.presentationCount == 0)
 
@@ -43,6 +49,7 @@ struct SessionWindowLifecycleTests {
         await nextMainQueueTurn()
 
         #expect(fixture.second.presentationCount == 1)
+        #expect(paneFocusCount == 1)
         #expect(fixture.group.windows == [fixture.first, fixture.second])
         #expect(fixture.workspace.selectedSessionID == fixture.secondID)
     }
@@ -72,7 +79,10 @@ struct SessionWindowLifecycleTests {
     @Test func lateNativeConfirmationCannotReviveSupersededRequest() async {
         let fixture = PresentationFixture()
         fixture.group.defersSelection = true
-        #expect(fixture.adapter.presentSession(fixture.secondID, in: fixture.group))
+        let accepted = fixture.adapter.presentSession(fixture.secondID, in: fixture.group) {
+            Issue.record("A superseded request must not move focus to its old split")
+        }
+        #expect(accepted)
         await nextMainQueueTurn()
 
         #expect(fixture.adapter.selectSession(fixture.firstID, in: fixture.group))

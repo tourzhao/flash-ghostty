@@ -19,6 +19,10 @@ enum FlashTheme {
     static let secondaryText = color(light: 0x60646F, dark: 0x9B9B9B)
     static let mutedText = color(light: 0x737884, dark: 0x777777)
     static let accent = color(light: 0x007FA8, dark: 0x19AAD8)
+    // Small status text and dots need contrast on selected rows in both modes.
+    static let needsInput = color(light: 0x8C4300, dark: 0xFFB454)
+    static let completed = color(light: 0x187439, dark: 0x46D872)
+    static let failed = color(light: 0xAF2525, dark: 0xFF746E)
 
     static func interfaceFont(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         let name: String

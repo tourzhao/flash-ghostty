@@ -1080,7 +1080,8 @@ extension Ghostty {
     static func moveFocus(
         to: SurfaceView,
         from: SurfaceView? = nil,
-        delay: TimeInterval? = nil
+        delay: TimeInterval? = nil,
+        whileCurrent: (() -> Bool)? = nil
     ) {
         // The whole delay machinery is a bit of a hack to work around a
         // situation where the window is destroyed and the surface view
@@ -1101,10 +1102,12 @@ extension Ghostty {
         }
 
         let work: DispatchWorkItem = .init {
+            // A newer presentation can supersede a pending pane attachment.
+            guard whileCurrent?() != false else { return }
             // If the callback runs before the surface is attached to a view
             // then the window will be nil. We just reschedule in that case.
             guard let window = to.window else {
-                moveFocus(to: to, from: from, delay: nextDelay)
+                moveFocus(to: to, from: from, delay: nextDelay, whileCurrent: whileCurrent)
                 return
             }
 

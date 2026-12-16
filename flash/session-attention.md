@@ -66,24 +66,26 @@ guarantee that every agent completion or approval will be detected.
 
 ## Sidebar cues
 
-- Unread completed results use a green `Unread` text/icon pill, a semibold
-  session title, and a subtle green row background.
-- Pending approval/input uses an orange `Needs input` text/icon pill and
-  orange row background. Viewing the session alone does not dismiss it.
+- A green dot marks an unread completed result.
+- Click the orange `Needs input` label to focus a waiting pane in that
+  session. Viewing the session alone does not dismiss the reminder.
+- Search for `waiting` or `needs input` in the command palette to cycle
+  through waiting panes across sessions. Both controls check live pane
+  state before jumping and skip windows blocked by a sheet.
 - If different panes in one session need attention for both reasons, input
   takes visual priority. The Dock still counts the session only once.
 - Viewing a completed pane clears its unread reason. Another unread or
   input-waiting pane can keep the session highlighted. Once no pane needs
   attention, the row returns to its ordinary appearance.
 
-The selected-row outline and leading stripe remain visible. Rows never flash
+The selected row has a subtle fill and a leading stripe. Rows never flash
 or reorder because of attention. Text, symbols, tooltips, and accessibility
 descriptions supplement color. The compact labels use English, matching the
 existing sidebar controls.
 
-The metadata icon's `Complete` activity status is not an unread flag: it can
-remain after acknowledgement. Prominent cues instead use the same mature
-unread/input state that contributes to the Dock count. Reason changes and
+The tool icon shows a gray bolt for activity and a red mark for failure.
+The green dot and orange label use the same mature unread/input state
+that contributes to the Dock count. Reason changes and
 ownership moves update the affected rows even when the total count is unchanged.
 
 ## Regression coverage

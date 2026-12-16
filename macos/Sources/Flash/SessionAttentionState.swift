@@ -53,6 +53,12 @@ struct SessionAttentionState {
 
     var count: Int { projection.count }
 
+    /// Navigation needs the actual waiting pane, even if its session also
+    /// contains an unread completion or a different focused pane.
+    func needsInput(surfaceID: UUID) -> Bool {
+        surfaces[surfaceID]?.approval == true
+    }
+
     /// Excludes delayed completions and sessions that no longer need attention.
     /// Multiple panes contribute reasons, not additional session counts.
     var sessionSummaries: [UUID: SessionAttentionSummary] {

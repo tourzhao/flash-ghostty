@@ -51,6 +51,14 @@ final class SessionAttentionCoordinator {
         attentionStore.updates(for: sessionID)
     }
 
+    func needsInput(surfaceID: UUID) -> Bool {
+        tracker.needsInput(surfaceID: surfaceID)
+    }
+
+    func tool(surfaceID: UUID) -> TerminalSessionTool? {
+        tracker.tool(surfaceID: surfaceID)
+    }
+
     func register(_ controller: BaseTerminalController) {
         guard !isStopped else { return }
         controllers.add(controller)

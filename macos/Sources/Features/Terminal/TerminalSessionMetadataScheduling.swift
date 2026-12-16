@@ -203,13 +203,35 @@ struct SessionInstructionStore {
 final class TerminalSessionMetadataRefreshScheduler {
     static let shared = TerminalSessionMetadataRefreshScheduler()
 
-    private let monitors = NSHashTable<TerminalSessionMetadataMonitor>.weakObjects()
+    // Registration lives on the monitor. Only active consumers enter the
+    // table, so visibility changes never need to scan every open session.
+    private let polling = NSHashTable<TerminalSessionMetadataMonitor>.weakObjects()
     private var timer: AnyCancellable?
 
-    private init() {}
+    var isRunning: Bool { timer != nil }
 
-    private func startTimerIfNeeded() {
-        guard timer == nil else { return }
+    func register(_ monitor: TerminalSessionMetadataMonitor) {
+        guard monitor.refreshScheduler !== self else { return }
+        monitor.refreshScheduler?.unregister(monitor)
+        monitor.refreshScheduler = self
+        refreshContextDidChange(monitor)
+        monitor.refreshWhenRegistered()
+    }
+
+    func unregister(_ monitor: TerminalSessionMetadataMonitor) {
+        guard monitor.refreshScheduler === self else { return }
+        monitor.refreshScheduler = nil
+        stopPolling(monitor)
+    }
+
+    func refreshContextDidChange(_ monitor: TerminalSessionMetadataMonitor) {
+        guard monitor.refreshScheduler === self else { return }
+        guard monitor.requiresPeriodicRefresh else {
+            stopPolling(monitor)
+            return
+        }
+        polling.add(monitor)
+        guard !isRunning else { return }
 
         timer = Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()
@@ -218,46 +240,20 @@ final class TerminalSessionMetadataRefreshScheduler {
             }
     }
 
-    private func updateTimerState() {
-        if monitors.allObjects.contains(where: \.requiresPeriodicRefresh) {
-            startTimerIfNeeded()
-        } else {
-            timer?.cancel()
-            timer = nil
+    private func stopPolling(_ monitor: TerminalSessionMetadataMonitor) {
+        polling.remove(monitor)
+        // A weak hash table can still count slots whose monitors were
+        // deallocated. Only a live consumer should keep the timer running.
+        if polling.anyObject == nil { timer = nil }
+    }
+
+    func refreshRegisteredMonitors() {
+        // Snapshot once per tick. A refresh can synchronously close a tab
+        // or change another monitor's context. Weak entries may also expire.
+        let active = polling.allObjects
+        if active.isEmpty { timer = nil }
+        for monitor in active where monitor.refreshScheduler === self {
+            monitor.refreshPeriodically()
         }
-    }
-
-    func register(_ monitor: TerminalSessionMetadataMonitor) {
-        monitors.add(monitor)
-        updateTimerState()
-        monitor.refreshWhenRegistered()
-    }
-
-    func unregister(_ monitor: TerminalSessionMetadataMonitor) {
-        monitors.remove(monitor)
-        updateTimerState()
-    }
-
-    /// Visibility can change while the monitor remains registered. Stop the
-    /// app-wide clock when no consumer needs it, and restart it as soon as
-    /// any monitor needs periodic refreshes again.
-    func refreshContextDidChange() {
-        updateTimerState()
-    }
-
-    private func refreshRegisteredMonitors() {
-        let registeredMonitors = monitors.allObjects
-        guard !registeredMonitors.isEmpty else {
-            stopTimerIfIdle()
-            return
-        }
-
-        registeredMonitors.forEach { $0.refreshPeriodically() }
-    }
-
-    private func stopTimerIfIdle() {
-        guard monitors.allObjects.isEmpty else { return }
-        timer?.cancel()
-        timer = nil
     }
 }
