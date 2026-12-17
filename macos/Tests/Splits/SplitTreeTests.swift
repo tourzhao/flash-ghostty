@@ -325,9 +325,11 @@ struct SplitTreeTests {
         #expect(writes == [10 / length, (length - 10) / length])
 
         // Preserve sub-point movement and allow returning to a prior ratio.
-        drag(length / 2 + 0.25, along: 0)
+        let subpointPosition = length / 2 + 0.25
+        drag(subpointPosition, along: 0)
         drag(length / 2, along: 0)
-        #expect(writes.suffix(2) == [(length / 2 + 0.25) / length, 0.5])
+        let expectedRatios: ArraySlice<CGFloat> = [subpointPosition / length, 0.5]
+        #expect(writes.suffix(2) == expectedRatios)
 
         // There is no valid divider range until both panes fit.
         view.updateSplit(at: .zero, in: .zero)
