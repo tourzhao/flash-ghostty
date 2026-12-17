@@ -1702,6 +1702,12 @@ extension Ghostty {
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
 
+                // Shell activity also matters when command notifications are disabled.
+                DispatchQueue.main.async { [weak surfaceView] in
+                    guard let surfaceView else { return }
+                    BaseTerminalController.controller(owning: surfaceView)?.sessionMetadata.recordActivity()
+                }
+
                 // Determine if we even care about command finish notifications
                 guard let config = (NSApplication.shared.delegate as? AppDelegate)?.ghostty.config else { return }
                 switch config.notifyOnCommandFinish {
@@ -2147,8 +2153,12 @@ extension Ghostty {
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 let backingSize = NSSize(width: Double(v.width), height: Double(v.height))
+                let points = Double(ghostty_surface_font_size(surface))
                 DispatchQueue.main.async { [weak surfaceView] in
                     guard let surfaceView else { return }
+                    if surfaceView.fontSizePoints.value != points {
+                        surfaceView.fontSizePoints.send(points)
+                    }
                     surfaceView.cellSize = surfaceView.convertFromBacking(backingSize)
                 }
 

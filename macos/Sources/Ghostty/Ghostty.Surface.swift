@@ -77,6 +77,15 @@ extension Ghostty {
             }
         }
 
+        /// Queue a single bracketed paste without pressing Return. Keep the
+        /// draft on failure so it cannot be lost or sent as raw input.
+        @MainActor
+        func insertPrompt(_ text: String) -> Bool {
+            text.withCString { ptr in
+                ghostty_surface_insert_prompt(surface, ptr, UInt(text.utf8.count))
+            }
+        }
+
         /// Returns the modifiers that participate in text translation for key
         /// events on this surface. This honors configuration such as
         /// `macos-option-as-alt`, which may exclude option from translation.

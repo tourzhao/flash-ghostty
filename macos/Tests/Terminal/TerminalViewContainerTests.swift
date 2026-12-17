@@ -24,6 +24,34 @@ class MockTerminalViewContainer: TerminalViewContainer {
 @MainActor
 @Suite
 struct SessionMetadataObservationIsolationTests {
+    @Test func sessionActivityIgnoresFocusReplayFontChangeAndBellDismissal() {
+        let first = SessionMetadataBindingSourceProbe(title: "One", workingDirectory: "/tmp/a")
+        let second = SessionMetadataBindingSourceProbe(title: "Two", workingDirectory: "/tmp/b")
+        let monitor = TerminalSessionMetadataMonitor()
+        let past = Date(timeIntervalSince1970: 123)
+        monitor.recordActivity(at: past)
+        for pane in [first, second] {
+            monitor.bindMetadataSource(
+                to: pane, preserving: nil, contains: { _ in true }, titleDidChange: { _, _ in }
+            )
+        }
+        first.title = "Unbound pane"
+        second.fontSize = 18
+        #expect(monitor.lastActivity == past)
+        second.title = "Build"
+        #expect(monitor.lastActivity > past)
+        monitor.recordActivity(at: past)
+        second.workingDirectory = "/tmp/c"
+        #expect(monitor.lastActivity > past)
+        monitor.recordActivity(at: past)
+        second.bell = true
+        #expect(monitor.lastActivity > past)
+        monitor.recordActivity(at: past)
+        second.bell = false
+        #expect(monitor.lastActivity == past)
+        monitor.stopMonitoring()
+    }
+
     @Test func unchangedEffectiveTitleSkipsNativeWindowAssignments() {
         let app = Ghostty.App(configPath: "/dev/null")
         let controller = MetadataObservationProbeController(app, surfaceTree: .init())
@@ -72,6 +100,38 @@ struct SessionMetadataObservationIsolationTests {
 @MainActor
 @Suite
 struct SessionMetadataMonitorBindingTests {
+    @Test func sidebarZoomTracksOnlyTheLogicalPane() {
+        let first = SessionMetadataBindingSourceProbe(title: "First", workingDirectory: nil)
+        let second = SessionMetadataBindingSourceProbe(title: "Second", workingDirectory: nil)
+        first.fontSize = 13.5
+        second.fontSize = 17
+        let monitor = TerminalSessionMetadataMonitor()
+        var values: [Double?] = []
+        let observation = monitor.fontSizePoints.sink { values.append($0) }
+        defer { observation.cancel() }
+
+        func focus(_ pane: SessionMetadataBindingSourceProbe?) {
+            monitor.bindMetadataSource(
+                to: pane,
+                preserving: nil,
+                contains: { $0 === first || $0 === second },
+                titleDidChange: { _, _ in }
+            )
+        }
+        focus(first)
+        first.fontSize = 14.5
+        first.fontSize = 14.5
+        focus(nil)
+        #expect(values == [nil, 13.5, 14.5])
+        focus(second)
+        first.fontSize = 11
+        #expect(monitor.fontSizePoints.value == 17)
+        focus(first)
+        monitor.stopMonitoring()
+        first.fontSize = 15
+        #expect(values == [nil, 13.5, 14.5, 17, 11, nil])
+    }
+
     @Test
     func transientOrInvalidFocusKeepsTheContainedCurrentSource() {
         let first = SessionMetadataBindingSourceProbe(
@@ -285,6 +345,11 @@ struct SessionMetadataMonitorBindingTests {
 @MainActor
 private final class SessionMetadataBindingSourceProbe:
     TerminalSessionMetadataBindingSource {
+    @Published var fontSize: Double?
+    var sessionMetadataFontSizePublisher: AnyPublisher<Double?, Never> {
+        $fontSize.eraseToAnyPublisher()
+    }
+
     @Published var title: String
     @Published var bell = false
     @Published var progressReport: Ghostty.Action.ProgressReport?
@@ -368,6 +433,27 @@ struct TerminalViewContainerTests {
 }
 
 struct TerminalSessionSidebarPreferencesTests {
+    @Test func zoomUsesTheSavedBaseAndHandlesFractionalAndExtremeSizes() {
+        typealias Preferences = TerminalSessionSidebarPreferences
+        #expect(Preferences.displayedFontSize(base: 12, terminal: 13) == 12)
+        #expect(Preferences.displayedFontSize(base: 14.5, terminal: 15) == 16.5)
+        #expect(Preferences.displayedFontSize(base: 14.5, terminal: 12.5) == 14)
+        #expect(Preferences.displayedFontSize(base: 18, terminal: 14) == 19)
+        #expect(Preferences.displayedFontSize(base: 12, terminal: 1) == 9)
+        #expect(Preferences.displayedFontSize(base: 12, terminal: 255) == 24)
+        #expect(Preferences.displayedFontSize(base: 14, terminal: nil) == 14)
+        #expect(Preferences.displayedFontSize(base: 14, terminal: .nan) == 14)
+        #expect(Preferences.displayedFontSize(base: 14, terminal: .infinity) == 14)
+    }
+
+    @Test func zoomGrowsCardsOnlyWhenTheTextNoLongerFits() {
+        typealias Preferences = TerminalSessionSidebarPreferences
+        #expect(Preferences.displayedRowHeight(base: 48, fontSize: 18) == 48)
+        #expect(Preferences.displayedRowHeight(base: 48, fontSize: 24) == 60)
+        #expect(Preferences.displayedRowHeight(base: 72, fontSize: 24) == 90)
+        #expect(Preferences.displayedRowHeight(base: 120, fontSize: 24) == 120)
+    }
+
     @Test(arguments: [
         (40.0, 48.0), (48.0, 48.0), (68.0, 68.0), (116.0, 116.0), (200.0, 200.0), (260.0, 200.0),
         (Double.nan, 48.0), (Double.infinity, 48.0), (-Double.infinity, 48.0),

@@ -26,9 +26,9 @@ protocol FlashFileBrowserDirectoryMonitoring: AnyObject {
 ///
 /// File-level events are required here: a vnode source attached to the
 /// directory does not report an existing child's in-place content or mtime
-/// change. The stream is recursive by API, so its callback filters ordinary
-/// events to the directory itself and its immediate children before reaching
-/// the main actor. The first relevant event starts a fixed debounce window;
+/// change. The git changes view observes the full tree. By default the stream
+/// filters ordinary events to the directory and its immediate children before
+/// reaching the main actor. The first relevant event starts a debounce window;
 /// later events in that window share one callback and do not postpone it.
 /// Filesystem enumeration remains the model's job. A 500-ms window caps
 /// continuous build churn at two enumerations per second.
@@ -40,6 +40,7 @@ final class FlashFileBrowserDirectoryMonitor:
     nonisolated static let maximumRebindRetryNanoseconds: UInt64 = 5_000_000_000
 
     private let debounceNanoseconds: UInt64
+    private let recursive: Bool
     private var registration: Registration?
     private var debounceTask: Task<Void, Never>?
     private var rebindRetryTask: Task<Void, Never>?
@@ -136,9 +137,11 @@ final class FlashFileBrowserDirectoryMonitor:
 
     init(
         debounceNanoseconds: UInt64 =
-            FlashFileBrowserDirectoryMonitor.defaultDebounceNanoseconds
+            FlashFileBrowserDirectoryMonitor.defaultDebounceNanoseconds,
+        recursive: Bool = false
     ) {
         self.debounceNanoseconds = debounceNanoseconds
+        self.recursive = recursive
 #if DEBUG
         self.ignoresFileSystemEventsForTesting = false
 #endif
@@ -150,6 +153,7 @@ final class FlashFileBrowserDirectoryMonitor:
         ignoresFileSystemEventsForTesting: Bool
     ) {
         self.debounceNanoseconds = debounceNanoseconds
+        self.recursive = false
         self.ignoresFileSystemEventsForTesting =
             ignoresFileSystemEventsForTesting
     }
@@ -347,7 +351,7 @@ final class FlashFileBrowserDirectoryMonitor:
         let sourceGeneration = registrationGeneration
 
         return Registration(
-            directoryPath: observedDirectoryPath
+            directoryPath: observedDirectoryPath, recursive: recursive
         ) { [weak self] requiresRebind in
             Task { @MainActor [weak self] in
 #if DEBUG
@@ -421,13 +425,16 @@ private extension FlashFileBrowserDirectoryMonitor {
 
             private let directoryPath: String
             private let childPathPrefix: String
+            private let recursive: Bool
             private let eventHandler: @Sendable (Bool) -> Void
 
             init(
                 directoryPath: String,
+                recursive: Bool,
                 eventHandler: @escaping @Sendable (Bool) -> Void
             ) {
                 self.directoryPath = directoryPath
+                self.recursive = recursive
                 self.childPathPrefix = directoryPath == "/"
                     ? "/"
                     : "\(directoryPath)/"
@@ -455,7 +462,7 @@ private extension FlashFileBrowserDirectoryMonitor {
                     }
 
                     guard let path = paths[index] as? String,
-                          isDirectoryOrImmediateChild(path) else { continue }
+                          matches(path) else { continue }
                     hasRelevantEvent = true
                 }
 
@@ -464,12 +471,12 @@ private extension FlashFileBrowserDirectoryMonitor {
                 }
             }
 
-            private func isDirectoryOrImmediateChild(_ path: String) -> Bool {
+            private func matches(_ path: String) -> Bool {
                 if path == directoryPath { return true }
                 guard path.hasPrefix(childPathPrefix) else { return false }
 
                 let relativePath = path.dropFirst(childPathPrefix.count)
-                return !relativePath.isEmpty && !relativePath.contains("/")
+                return !relativePath.isEmpty && (recursive || !relativePath.contains("/"))
             }
         }
 
@@ -495,10 +502,12 @@ private extension FlashFileBrowserDirectoryMonitor {
 
         init?(
             directoryPath: String,
+            recursive: Bool,
             eventHandler: @escaping @Sendable (Bool) -> Void
         ) {
             let eventContext = EventContext(
                 directoryPath: directoryPath,
+                recursive: recursive,
                 eventHandler: eventHandler
             )
             var context = FSEventStreamContext(

@@ -1,13 +1,13 @@
-# FLASH default terminal appearance, matching Warp's default Dark palette.
-# Color reference: https://github.com/warpdotdev/warp/blob/master/app/src/themes/default_themes.rs
+# The terminal canvas and cursor follow the dark workspace. ANSI colors
+# retain the original palette from Warp's default dark theme.
 # This is a theme, not an ordinary configuration overlay: manual colors and
 # GUI settings override it, and choosing another theme replaces it entirely.
 
-background = 050505
-foreground = ffffff
-cursor-color = 19aad8
-cursor-text = 050505
-selection-background = 324667
+background = 212120
+foreground = efede7
+cursor-color = ea9675
+cursor-text = 212120
+selection-background = 594137
 selection-foreground = ffffff
 
 palette = 0=#616161

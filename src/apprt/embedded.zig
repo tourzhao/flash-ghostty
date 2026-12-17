@@ -1970,6 +1970,11 @@ pub const CAPI = struct {
         };
     }
 
+    /// Font points are independent of DPI, cell rounding and font inheritance.
+    export fn ghostty_surface_font_size(surface: *Surface) f32 {
+        return surface.core_surface.font_size.points;
+    }
+
     /// Return geometry and history identity from one renderer-locked sample.
     export fn ghostty_surface_scrollbar(
         surface: *Surface,
@@ -2204,6 +2209,16 @@ pub const CAPI = struct {
         len: usize,
     ) void {
         surface.textCallback(ptr[0..len]);
+    }
+
+    /// Insert UTF-8 as a single bracketed paste, never as unframed input.
+    export fn ghostty_surface_insert_prompt(
+        surface: *Surface,
+        ptr: ?[*]const u8,
+        len: usize,
+    ) bool {
+        const data = ptr orelse return false;
+        return surface.core_surface.insertPrompt(data[0..len]);
     }
 
     /// Set the preedit text for the surface. This is used for IME

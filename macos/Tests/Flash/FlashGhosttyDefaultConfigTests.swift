@@ -8,15 +8,15 @@ struct FlashGhosttyDefaultConfigTests {
     @Test func loadsBundledDarkAppearanceThroughCoreConfig() throws {
         let config = try TemporaryConfig("")
         #expect(config.errors.isEmpty)
-        #expect(try colorValue("background", in: config) == 0x050505)
-        #expect(try colorValue("foreground", in: config) == 0xFFFFFF)
+        #expect(try colorValue("background", in: config) == 0x212120)
+        #expect(try colorValue("foreground", in: config) == 0xEFEDE7)
         #expect(try enumValue("cursor-style", in: config) == "bar")
         #expect(try enumValue("window-theme", in: config) == "system")
 
         let pointer = try #require(config.config)
         var size: Float = 0
         #expect(ghostty_config_get(pointer, &size, "font-size", 9))
-        #expect(size == 13)
+        #expect(Double(size) == TerminalSessionSidebarPreferences.referenceTerminalFontSize)
         var blink = false
         #expect(ghostty_config_get(pointer, &blink, "cursor-style-blink", 18))
         #expect(blink)

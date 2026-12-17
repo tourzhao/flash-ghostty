@@ -7,12 +7,11 @@ extension FlashFileBrowserSidebar {
         presentation.snapshot.availableFileTypes
     }
 
-    var header: some View {
-        HStack(spacing: 2) {
-            directoryMenu
-            Spacer(minLength: 2)
-            moreMenu
-
+    var sidebarTabs: some View {
+        HStack(spacing: 6) {
+            browserTab("Files", changes: false)
+            browserTab("Changes", changes: true)
+            Spacer(minLength: 0)
             browserButton(
                 systemName: "xmark",
                 help: "Close File Sidebar",
@@ -22,10 +21,66 @@ extension FlashFileBrowserSidebar {
         }
         .padding(.horizontal, 8)
         .frame(height: FlashTheme.toolbarHeight)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
-    private var moreMenu: some View {
+    private func browserTab(_ title: String, changes: Bool) -> some View {
+        let selected = sessionState.showsChanges == changes
+        let count = changes ? gitModel.changedFileCount : nil
+        return Button {
+            guard !selected else { return }
+            focusedControl = nil
+            // Explicitly leaving Files supersedes any pending reveal. Finish
+            // its directory handoff before Changes reads the session's CWD.
+            if changes, let request = sessionState.revealRequest {
+                controller.acknowledgeFileBrowserRevealRequest(request.id)
+            }
+            sessionState.showsChanges = changes
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(FlashTheme.font(min(15, fileNameSize), weight: selected ? .medium : .regular))
+                if let count {
+                    Text(verbatim: count > 999 ? "999+" : String(count))
+                        .font(FlashTheme.font(min(12, detailFontSize), weight: .medium))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5)
+                        .frame(minHeight: 16)
+                        .background(FlashTheme.selection, in: Capsule())
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .frame(height: FlashTheme.toolbarHeight)
+            .foregroundStyle(selected ? FlashTheme.text : FlashTheme.secondaryText)
+            .overlay(alignment: .bottom) {
+                if selected { Capsule().fill(FlashTheme.accent).frame(height: 2) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(count.map { String($0) } ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(changes ? "terminal-file-sidebar.changes" : "terminal-file-sidebar.files")
+    }
+
+    func header(selectedItems: [FlashFileBrowserItem]) -> some View {
+        HStack(spacing: 2) {
+            directoryMenu
+            Spacer(minLength: 2)
+            moreMenu(selectedItems: selectedItems)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: max(28, ceil(fileNameSize * 1.25)))
+    }
+
+    private func moreMenu(selectedItems: [FlashFileBrowserItem]) -> some View {
         Menu {
+            if !selectedItems.isEmpty {
+                addToPromptCommand(for: selectedItems)
+                Divider()
+            }
             directoryCommands(inContextMenu: false)
             Divider()
             Toggle("Show Hidden Files", isOn: $showingHiddenFiles)
@@ -43,9 +98,18 @@ extension FlashFileBrowserSidebar {
         .menuIndicator(.hidden)
         .tint(FlashTheme.secondaryText)
         .fixedSize()
-        .help("Create, paste, and change file display options")
+        .help("File actions and display options")
         .accessibilityLabel("More File Actions")
         .accessibilityIdentifier("terminal-file-sidebar.more")
+    }
+
+    func addToPromptCommand(for items: [FlashFileBrowserItem]) -> some View {
+        let revision = model.locationRevision
+        return Button("Add to Prompt") {
+            guard isSelectedSession, model.locationRevision == revision else { return }
+            controller.addPromptReferences(items.map(\.url))
+        }
+        .accessibilityIdentifier("terminal-file-sidebar.add-to-prompt")
     }
 
     @ViewBuilder
@@ -105,11 +169,11 @@ extension FlashFileBrowserSidebar {
                     .font(.system(size: 12))
                     .foregroundStyle(FlashTheme.secondaryText)
                 Text((showingDetails ? directory : model.sessionRoot)?.lastPathComponent ?? "Files")
-                    .font(FlashTheme.font(12, weight: .medium))
+                    .font(FlashTheme.font(fileNameSize, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            .frame(height: 24)
+            .frame(height: max(24, ceil(fileNameSize * 1.25)))
             .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
@@ -139,7 +203,7 @@ extension FlashFileBrowserSidebar {
                             .font(.system(size: 10, weight: .medium))
                             .frame(width: 16)
                         Text(folder?.lastPathComponent ?? "")
-                            .font(FlashTheme.font(12, weight: .medium))
+                            .font(FlashTheme.font(fileNameSize, weight: .medium))
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -223,7 +287,7 @@ extension FlashFileBrowserSidebar {
                 prompt: Text("Filter files").foregroundColor(FlashTheme.secondaryText)
             )
                 .textFieldStyle(.plain)
-                .font(FlashTheme.font(12))
+                .font(FlashTheme.font(fileNameSize))
                 .focused($focusedControl, equals: .search)
                 .onExitCommand {
                     searchText = ""
@@ -249,7 +313,7 @@ extension FlashFileBrowserSidebar {
             typeFilterMenu
         }
         .padding(.horizontal, 4)
-        .frame(height: 24)
+        .frame(height: max(24, ceil(fileNameSize * 1.25)))
         .background(
             RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                 .fill(FlashTheme.field)
@@ -326,10 +390,10 @@ extension FlashFileBrowserSidebar {
                             Image(systemName: "xmark")
                                 .font(.system(size: 8, weight: .medium))
                         }
-                        .font(FlashTheme.font(11))
+                        .font(FlashTheme.font(detailFontSize))
                         .foregroundStyle(FlashTheme.secondaryText)
                         .padding(.horizontal, 7)
-                        .frame(height: 20)
+                        .frame(height: max(20, ceil(detailFontSize * 1.25) + 2))
                         .background(
                             RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
                                 .fill(FlashTheme.selection)
@@ -351,7 +415,7 @@ extension FlashFileBrowserSidebar {
                 }
             }
         }
-        .frame(height: 20)
+        .frame(height: max(20, ceil(detailFontSize * 1.25) + 2))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Selected File Types")
     }
@@ -383,7 +447,7 @@ extension FlashFileBrowserSidebar {
                 selectedItems: selectedItems
             ))
                 .lineLimit(1)
-                .font(FlashTheme.font(11))
+                .font(FlashTheme.font(detailFontSize))
                 .foregroundStyle(creationNotice == nil ? FlashTheme.mutedText : FlashTheme.text)
                 .monospacedDigit()
                 .help(creationNotice ?? "")
@@ -419,7 +483,7 @@ extension FlashFileBrowserSidebar {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: max(30, ceil(detailFontSize * 1.25) + 4))
         .overlay(alignment: .top) {
             FlashTheme.border.frame(height: 1)
         }
@@ -432,7 +496,7 @@ extension FlashFileBrowserSidebar {
                 .accessibilityHidden(true)
 
             Text(message)
-                .font(FlashTheme.font(11))
+                .font(FlashTheme.font(detailFontSize))
                 .foregroundStyle(FlashTheme.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
 

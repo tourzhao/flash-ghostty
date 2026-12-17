@@ -14,6 +14,12 @@ struct FlashFileBrowserSidebar: View {
     @ObservedObject var sessionState: FlashFileBrowserSessionState
     @StateObject var model: FlashFileBrowserModel
     @StateObject var presentation: FlashFileBrowserPresentationStore
+    @StateObject var gitModel = FlashGitChangesModel()
+
+    private struct GitTarget: Equatable {
+        let directory: URL?
+        let showsChanges: Bool
+    }
 
     @AppStorage(
         FlashFileBrowserPreferences.showingHiddenFilesKey,
@@ -25,10 +31,8 @@ struct FlashFileBrowserSidebar: View {
         store: FlashFileBrowserPreferences.store
     ) var showingDetails = FlashFileBrowserPreferences.storedShowingDetails
 
-    @AppStorage(
-        TerminalSessionSidebarPreferences.sessionFontSizeKey,
-        store: TerminalSessionSidebarPreferences.store
-    ) var storedSessionFontSize = TerminalSessionSidebarPreferences.defaultSessionFontSize
+    let fileNameSize: Double
+    var detailFontSize: Double { max(9, fileNameSize - 1) }
 
     @State var searchText = ""
     @State var selectedItemIDs: Set<FlashFileBrowserItem.ID> = []
@@ -41,9 +45,11 @@ struct FlashFileBrowserSidebar: View {
 
     init(
         controller: TerminalController,
+        fileNameSize: Double,
         onClose: @escaping () -> Void
     ) {
         self.controller = controller
+        self.fileNameSize = fileNameSize
         self.onClose = onClose
         _sessionState = ObservedObject(
             wrappedValue: controller.fileBrowserSessionState
@@ -87,6 +93,17 @@ struct FlashFileBrowserSidebar: View {
         sessionState.isSelectedSession
     }
 
+    private func addChangeToPrompt(_ url: URL) {
+        guard isSelectedSession, let directory = sessionState.workingDirectoryURL,
+              let surface = controller.sessionMetadata.boundSurface else { return }
+        Task { @MainActor [weak surface] in
+            guard await gitModel.validateReference(url, in: directory),
+                  sessionState.showsChanges, isSelectedSession, sessionState.workingDirectoryURL == directory,
+                  let surface, surface === controller.sessionMetadata.boundSurface else { return }
+            controller.addPromptReferences([url])
+        }
+    }
+
     var selectedFileTypes: Set<FlashFileBrowserFileType> {
         sessionState.selectedFileTypes
     }
@@ -119,6 +136,11 @@ struct FlashFileBrowserSidebar: View {
 
     var body: some View {
         let synchronizationID = sessionState.synchronizationID
+        let showingChanges = sessionState.showsChanges
+        let gitTarget = GitTarget(
+            directory: synchronizationID.isSelectedSession ? synchronizationID.workingDirectoryURL : nil,
+            showsChanges: showingChanges
+        )
         let snapshot = presentation.snapshot
         let presentedItems = snapshot.items
         let presentedSelection = presentation.presentedSelection(selectedItemIDs)
@@ -128,29 +150,35 @@ struct FlashFileBrowserSidebar: View {
         )
 
         VStack(spacing: 0) {
-            header
-            navigationBar
-
-            browserContent(
-                visibleItems: presentedItems,
-                selectedItems: presentedSelection,
-                revealPresentation: activeRevealPresentation
-            )
-
-            if let errorMessage = model.errorMessage {
-                errorBanner(errorMessage)
+            sidebarTabs
+            if showingChanges {
+                FlashGitChangesView(fontSize: fileNameSize, model: gitModel, addToPrompt: addChangeToPrompt)
+            } else {
+                header(selectedItems: presentedSelection)
+                navigationBar
+                browserContent(
+                    visibleItems: presentedItems,
+                    selectedItems: presentedSelection,
+                    revealPresentation: activeRevealPresentation
+                )
+                if let errorMessage = model.errorMessage {
+                    errorBanner(errorMessage)
+                }
+                footer(
+                    visibleItems: presentedItems,
+                    selectedItems: presentedSelection
+                )
             }
-
-            footer(
-                visibleItems: presentedItems,
-                selectedItems: presentedSelection
-            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .font(FlashTheme.font(12))
+        .font(FlashTheme.font(fileNameSize))
         .foregroundStyle(FlashTheme.text)
         .tint(FlashTheme.accent)
         .background(FlashTheme.sidebar)
+        .task(id: gitTarget) {
+            guard !Task.isCancelled else { return }
+            gitModel.observe(gitTarget.directory, showsChanges: gitTarget.showsChanges)
+        }
         .task(id: creationNotice) {
             guard creationNotice != nil else { return }
             do {
@@ -158,8 +186,13 @@ struct FlashFileBrowserSidebar: View {
                 creationNotice = nil
             } catch { return }
         }
-        .task(id: synchronizationID) {
-            guard !Task.isCancelled, sessionState.synchronizationID == synchronizationID else { return }
+        .task(id: showingChanges ? nil : synchronizationID) {
+            guard !Task.isCancelled, sessionState.showsChanges == showingChanges else { return }
+            if showingChanges {
+                model.setDirectoryMonitoringEnabled(false)
+                return
+            }
+            guard sessionState.synchronizationID == synchronizationID else { return }
             model.setDirectoryMonitoringEnabled(synchronizationID.isSelectedSession)
             guard synchronizationID.isSelectedSession else { return }
             let request = sessionState.revealRequest
@@ -173,6 +206,7 @@ struct FlashFileBrowserSidebar: View {
             await reveal(request)
         }
         .onDisappear {
+            gitModel.stop()
             model.setDirectoryMonitoringEnabled(false)
         }
         .onChange(of: showingHiddenFiles) { newValue in
@@ -284,8 +318,9 @@ struct FlashFileBrowserSidebar: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Working Directory Files")
+        .accessibilityLabel(showingChanges ? "Git Changes" : "Working Directory Files")
         .accessibilityIdentifier("terminal-file-sidebar")
+        .sidebarFontSizeForTesting(fileNameSize)
     }
 
 }

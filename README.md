@@ -66,19 +66,25 @@ their files and output.
 
 ## What FLASH-Ghostty adds
 
-### A session workspace instead of a row of anonymous tabs
+### Sessions by project
 
-The session sidebar uses the working folder as the automatic title, including
-for Codex and Claude Code. When folder names collide, the sidebar adds just
-enough of the parent path to distinguish them. Sessions in the same directory
-share a title. Use the tool icon and last instruction to tell them apart.
-Hover over a row for its full path and task.
+Click **New session** for a terminal tab. The sidebar groups sessions by the
+nearest Git working tree and uses the current folder outside Git. Each linked
+worktree has its own group. Click a project name or its chevron to collapse
+it. A badge shows how many hidden sessions need input. Use the pin to keep
+the project available after its last tab closes, or **+** to start a session
+at its root. Search also finds sessions inside collapsed groups.
+
+Session rows show the latest detected Claude Code or Codex task, activity
+status and time since the last activity. Manual names take priority. Hover
+over a row for the full path and task.
 
 Search by name, directory, tool, or last instruction. Press Return to open
 the first match or Escape to clear the filter. Double-click a session to
 rename it. Clear the name to resume automatic naming. The sliders button offers
-**Compact**, **Expanded**, and custom card heights. Session order stays
-aligned with the native tab group.
+**Compact**, **Expanded**, and custom card heights. Turn off **Group by
+project** there to list sessions in native tab order. Tab shortcuts always
+use native order.
 
 Click **Needs input** to focus a waiting pane in that session. Press `⌘P` and
 search for `waiting` or `needs input` to **Jump to Next Session Needing Input**
@@ -95,6 +101,24 @@ by name or shortcut.
 Activity indicators are deliberately observational. FLASH-Ghostty uses local
 process, title, progress, and terminal-content evidence; it does not require a
 Codex or Claude account integration and does not claim to control the agent.
+
+### Compose a prompt
+
+Open **Prompt** above the terminal or press `⇧⌘K`. Return adds a line and
+the editor grows as you type. Type `@` followed by part of a filename in
+the working directory. Suggestions skip hidden files and common build
+folders. Click a match or use ↑ and ↓ followed by Tab to insert an editable
+path.
+Escape dismisses suggestions first, then hides the editor. Use the paperclip
+or right-click files in the browser and choose **Add to Prompt**. Each chip
+represents a path such as `@src/main.swift`. Click it to remove it. FLASH
+includes paths only. The CLI decides how to interpret them.
+
+Use **Insert** or `⇧⌘Return` to paste the draft into the detected local Claude
+Code or Codex process using bracketed paste. Review it in the terminal and
+press Return there to submit. Use **Copy prompt** with other programs or
+unrecognized launchers. Each pane keeps a separate draft in memory when you hide the
+editor or switch tabs. Drafts are excluded from saved workspaces.
 
 ### Dock reminders for agent sessions
 
@@ -127,6 +151,20 @@ Open the file sidebar to browse the selected session's shell-reported working
 directory without leaving the terminal. It follows that session as the working
 directory changes. The selected file-type filters belong to the session and
 are restored with it.
+
+The **Changes** badge counts each modified file once. Open the tab to see
+the current branch and review changes across the working tree. A partially
+staged file appears in both **Staged** and **Unstaged** with separate diffs.
+
+Click a filename to expand a read-only preview in place. Click again to
+collapse it, or choose **Expand Diff** for a larger view. Use the paperclip
+to add the current working file's path to your prompt. The preview refreshes
+as files change. Use the refresh button to check again at any time.
+
+The viewer uses the system Git without loading custom Git commands or
+global ignore settings. Projects using custom filters such as Git LFS may
+show different results in the CLI. Diff previews are limited to 256 KiB
+and 5,000 lines.
 
 The default list puts folders first. Click a folder arrow to descend into it.
 The sidebar shows up to three levels of the current branch. Use the directory
@@ -320,7 +358,12 @@ instruction. Sessions without a previous instruction show the working directory
 when available.
 
 The sidebar defaults to 12 pt Roboto titles, 11 pt subtitles and 48 pt rows.
-The bundled dark theme uses Warp's default dark palette, 13 pt Hack,
+Use `⌘+` and `⌘−` to zoom the focused terminal, session list and file browser
+together. `⌘0` restores the configured terminal size and the corresponding
+sidebar sizes. Each point above or below 13 pt shifts both sidebars by one
+point, within 9–24 pt. Zoom leaves the saved base size and card height intact.
+
+The bundled dark theme uses a warm charcoal background, 13 pt Hack,
 16 pt line height, and 16 pt padding on all sides. To adjust terminal
 spacing, set `adjust-cell-height`,
 `window-padding-x`, or `window-padding-y` in your configuration. Choosing another
@@ -387,10 +430,11 @@ this fork's configuration.
 
 The `FLASH-Ghostty Branch Validation` workflow checks the product overlay and
 runs the shared Zig and `libghostty-vt` tests, strict Swift lint, macOS unit
-tests, and six critical end-to-end UI suites:
+tests, and seven critical end-to-end UI suites:
 
 - session sidebar;
 - file browser;
+- project changes and prompt editing;
 - terminal clipboard;
 - surface navigation;
 - window lifecycle; and
@@ -400,6 +444,13 @@ CI runs the AppleScript focus regression inside the isolated test app. It
 checks real windows, native tabs, and the public scripting dictionary without
 requiring cross-process Automation consent. Local UI tests retain the external
 AppleScript check and may prompt for permission. Neither path approves prompts.
+
+To exercise installed CLIs, set `FLASH_TEST_CLAUDE_PATH` or
+`FLASH_TEST_CODEX_PATH` to an absolute executable path in the UI test
+runner environment. Run `GhosttyPromptUITests/testRealClaude` or
+`GhosttyPromptUITests/testRealCodex`. These opt-in tests use a temporary
+repository and test credentials. They insert a multiline draft, verify the
+file reference and continue editing without submitting the prompt.
 
 CI also builds a universal Release-configuration app for `arm64` and `x86_64`
 and verifies the FLASH-Ghostty bundle identity. Developer ID signing and

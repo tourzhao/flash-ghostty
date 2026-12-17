@@ -57,6 +57,7 @@ protocol TerminalSessionMetadataBindingSource: AnyObject {
     var sessionMetadataProgressProcessID: Int32? { get }
     var sessionMetadataTitlePublisher: AnyPublisher<String, Never> { get }
     var sessionMetadataBellPublisher: AnyPublisher<Bool, Never> { get }
+    var sessionMetadataFontSizePublisher: AnyPublisher<Double?, Never> { get }
     var sessionMetadataProgressPublisher:
         AnyPublisher<Ghostty.Action.ProgressReport?, Never> { get }
     var sessionMetadataWorkingDirectoryPublisher:
@@ -64,6 +65,10 @@ protocol TerminalSessionMetadataBindingSource: AnyObject {
 }
 
 extension TerminalSessionMetadataBindingSource {
+    var sessionMetadataFontSizePublisher: AnyPublisher<Double?, Never> {
+        sessionMetadataSurface?.fontSizePoints.eraseToAnyPublisher() ?? Just(nil).eraseToAnyPublisher()
+    }
+
     var sessionMetadataSurfaceID: UUID? { sessionMetadataSurface?.id }
     var sessionMetadataForegroundPID: Int32? {
         sessionMetadataSurface?.surfaceModel?.foregroundPID.flatMap { Int32(exactly: $0) }
@@ -121,6 +126,19 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
     )
     @Published private(set) var lastInstruction: String?
     @Published private(set) var workingDirectory: URL?
+
+    /// Timelines read this once a minute. Do not invalidate the full row for
+    /// each title animation or progress update while it already says "now".
+    private(set) var lastActivity = Date()
+
+    func recordActivity(at date: Date = Date()) {
+        if date.timeIntervalSince(lastActivity) >= 60 { objectWillChange.send() }
+        lastActivity = date
+    }
+
+    // Only the active window's chrome needs the bound pane's text size.
+    // Publishing this through objectWillChange would invalidate every session row.
+    let fontSizePoints = CurrentValueSubject<Double?, Never>(nil)
 
     private static let processLookupQueue = DispatchQueue(
         label: "com.flashghostty.session-metadata.process-lookup",
@@ -274,6 +292,9 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         invalidateVisibleContentsReads()
         deferredInstructionCapture.reset()
 
+        // The initial samples replay the current state on a split change.
+        // Merely switching focus should not move the activity timestamp.
+        var isInitialTitle = true
         nextSource.sessionMetadataTitlePublisher
             .removeDuplicates()
             .combineLatest(
@@ -282,6 +303,8 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             .sink { [weak self] title, bell in
                 guard let self,
                       bindingGeneration == generation else { return }
+                if !isInitialTitle && (dynamicTitle != title || bell) { recordActivity() }
+                isInitialTitle = false
                 if dynamicTitle != title {
                     dynamicTitle = title
                     titleRevision &+= 1
@@ -302,10 +325,20 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
                 // Surface progress reports expire for display cleanup. A nil
                 // value is not a protocol-level completion event.
                 guard let incomingReport else { return }
+                if !isInitial { recordActivity() }
                 activityEvent(progress: incomingReport, isInitialProgress: isInitial)
             }
             .store(in: &surfaceCancellables)
 
+        nextSource.sessionMetadataFontSizePublisher
+            .removeDuplicates()
+            .sink { [weak self] points in
+                guard let self, bindingGeneration == generation else { return }
+                fontSizePoints.send(points)
+            }
+            .store(in: &surfaceCancellables)
+
+        var isInitialDirectory = true
         nextSource.sessionMetadataWorkingDirectoryPublisher
             .removeDuplicates()
             .map { path -> URL? in
@@ -316,6 +349,8 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
             .sink { [weak self] workingDirectory in
                 guard let self,
                       bindingGeneration == generation else { return }
+                if !isInitialDirectory { recordActivity() }
+                isInitialDirectory = false
                 self.workingDirectory = workingDirectory
             }
             .store(in: &surfaceCancellables)
@@ -380,6 +415,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         surfaceCancellables.removeAll()
         bindingSource = nil
         surface = nil
+        fontSizePoints.send(nil)
         _ = refreshThrottle.update(mode: .suspended)
         refreshScheduler?.unregister(self)
         invalidateVisibleContentsReads()
@@ -564,6 +600,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         surfaceCancellables = []
         bindingSource = nil
         surface = nil
+        fontSizePoints.send(nil)
         dynamicTitle = ""
         foregroundProcessName = nil
         progressReport = nil
@@ -917,6 +954,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
 
         lastInstructions.store(instruction, surfaceID: surfaceID, tool: tool)
         if lastInstruction != instruction {
+            recordActivity()
             lastInstruction = instruction
         }
     }
@@ -1047,6 +1085,7 @@ final class TerminalSessionMetadataMonitor: ObservableObject {
         )
         let previousStatus = activityStatus
         if previousStatus != nextStatus {
+            if previousStatus != .ready { recordActivity() }
             activityStatus = nextStatus
         }
 

@@ -22,6 +22,7 @@ final class FlashFileBrowserSessionState: ObservableObject {
 
     @Published private(set) var synchronizationID: SynchronizationID
     @Published private(set) var selectedFileTypes: Set<FlashFileBrowserFileType>
+    @Published var showsChanges = false
     private(set) var revealRequest: FlashFileBrowserRevealRequest?
 
     var workingDirectoryURL: URL? { synchronizationID.workingDirectoryURL }
@@ -87,6 +88,7 @@ final class FlashFileBrowserSessionState: ObservableObject {
             expectedIdentity: expectedIdentity
         )
         hasDeferredTerminalDirectoryUpdate = false
+        showsChanges = false
         revealRequest = request
         synchronizationID = SynchronizationID(
             sessionID: synchronizationID.sessionID,

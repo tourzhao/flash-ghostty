@@ -5,6 +5,21 @@ import Testing
 
 @Suite @MainActor
 struct SessionAttentionStoreTests {
+    @Test func collapsedProjectCountsOnlyWaitingMembersAndIgnoresUnrelatedChanges() {
+        let store = SessionAttentionStore()
+        let first = UUID(), second = UUID(), other = UUID()
+        let waiting = SessionAttentionSummary(needsInput: true)
+        let unread = SessionAttentionSummary(hasUnreadCompletion: true)
+        store.update([first: waiting, second: unread])
+        var counts = [Int]()
+        let subscription = store.waitingCount(for: [first, second]).sink { counts.append($0) }
+        defer { subscription.cancel() }
+        store.update([first: waiting, other: waiting])
+        store.update([first: waiting, second: waiting])
+        store.update([first: unread, other: waiting])
+        #expect(counts == [1, 2, 0])
+    }
+
     @Test(arguments: [false, true])
     func subscriptionImmediatelyReceivesTheCurrentSessionSummary(hasAttention: Bool) {
         let session = UUID()

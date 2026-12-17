@@ -51,6 +51,7 @@ final class SessionWorkspace: ObservableObject {
     /// Native tab switches remount the live sidebar. Keep the query local to
     /// this workspace without archiving it or publishing a tab change.
     @Published var sidebarSearch = ""
+    let projectRoots = SessionProjectRoots()
 
     var orderedSessionIDs: [SessionID] { snapshot.orderedSessionIDs }
     var selectedSessionID: SessionID? { snapshot.selectedSessionID }

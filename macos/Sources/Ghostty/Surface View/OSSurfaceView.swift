@@ -52,6 +52,10 @@ extension Ghostty {
         // resized in discrete steps of a single cell.
         @Published var cellSize: CGSize = .zero
 
+        // Cell metrics are rounded pixels. Keep the actual points separately
+        // so half-point zoom and changes of display scale remain distinct.
+        let fontSizePoints = CurrentValueSubject<Double?, Never>(nil)
+
         // The health state of the surface. This currently only reflects the
         // renderer health. In the future we may want to make this an enum.
         @Published var healthy: Bool = true

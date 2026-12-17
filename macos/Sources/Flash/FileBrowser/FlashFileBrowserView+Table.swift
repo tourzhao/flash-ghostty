@@ -3,11 +3,6 @@ import Foundation
 import SwiftUI
 
 extension FlashFileBrowserSidebar {
-    // Keep the project and session lists on the same text scale.
-    private var fileNameSize: Double {
-        TerminalSessionSidebarPreferences.sessionFontSize(storedSessionFontSize)
-    }
-
     private var hasActiveFilters: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !selectedFileTypes.isEmpty
@@ -124,7 +119,7 @@ extension FlashFileBrowserSidebar {
                         .listRowSeparator(.hidden)
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: false))
-                .environment(\.defaultMinListRowHeight, 23)
+                .environment(\.defaultMinListRowHeight, max(23, ceil(fileNameSize * 1.25) + 4))
             }
         }
         .contextMenu(forSelectionType: FlashFileBrowserItem.ID.self) { itemIDs in
@@ -138,7 +133,7 @@ extension FlashFileBrowserSidebar {
             }
             activate(item)
         }
-        .font(FlashTheme.font(11))
+        .font(FlashTheme.font(detailFontSize))
         // Native semantic styles adapt to both active and inactive selection.
         .foregroundStyle(.primary)
         .scrollContentBackground(.hidden)
@@ -262,6 +257,8 @@ extension FlashFileBrowserSidebar {
         }
 
         if !items.isEmpty {
+            addToPromptCommand(for: items)
+
             Button(items.count == 1 ? "Show in Finder" : "Show Items in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting(items.map(\.url))
             }
@@ -326,10 +323,10 @@ extension FlashFileBrowserSidebar {
                 .accessibilityHidden(true)
 
             Text(title)
-                .font(FlashTheme.font(14, weight: .medium))
+                .font(FlashTheme.font(fileNameSize + 2, weight: .medium))
 
             Text(detail)
-                .font(FlashTheme.font(12))
+                .font(FlashTheme.font(fileNameSize))
                 .foregroundStyle(FlashTheme.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 210)

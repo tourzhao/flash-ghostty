@@ -216,6 +216,7 @@ jobs:
             GhosttyTests/ScriptFocusTests \
             GhosttyUITests/GhosttySessionSidebarUITests \
             GhosttyUITests/GhosttyFileBrowserUITests \
+            GhosttyUITests/GhosttyPromptUITests \
             GhosttyUITests/GhosttyClipboardUITests \
             GhosttyUITests/GhosttySurfaceNavigationUITests \
             GhosttyUITests/GhosttyWindowLifecycleUITests \

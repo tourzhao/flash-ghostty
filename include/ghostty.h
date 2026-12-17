@@ -1223,6 +1223,8 @@ GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_size(ghostty_surface_t, uint32_t, uint32_t);
 GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
+// Current font size in points, including any per-surface zoom. Main thread only.
+GHOSTTY_API float ghostty_surface_font_size(ghostty_surface_t);
 GHOSTTY_API ghostty_surface_scrollbar_s ghostty_surface_scrollbar(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_command_block(ghostty_surface_t, double, ghostty_command_block_s*);
 // A null target selects the last completed block. Free both returned strings
@@ -1261,6 +1263,9 @@ GHOSTTY_API bool ghostty_surface_key_is_binding(ghostty_surface_t,
                                                    ghostty_input_key_s,
                                                    ghostty_binding_flags_e*);
 GHOSTTY_API void ghostty_surface_text(ghostty_surface_t, const char*, uintptr_t);
+// Main thread only. Queue one bracketed paste without appending Return.
+// False means no input was queued. Only LF and tab controls are allowed.
+GHOSTTY_API bool ghostty_surface_insert_prompt(ghostty_surface_t, const char*, uintptr_t);
 GHOSTTY_API void ghostty_surface_preedit(ghostty_surface_t, const char*, uintptr_t);
 GHOSTTY_API bool ghostty_surface_mouse_captured(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_mouse_button(ghostty_surface_t,

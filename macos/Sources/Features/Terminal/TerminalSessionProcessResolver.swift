@@ -59,7 +59,7 @@ enum TerminalSessionProcessResolver {
         return nearestProcessName
     }
 
-    private static func processExecutablePath(_ processID: Int32) -> String? {
+    static func processExecutablePath(_ processID: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(processID, &buffer, UInt32(buffer.count)) > 0 else {
             return nil

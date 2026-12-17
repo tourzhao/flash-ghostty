@@ -1142,16 +1142,11 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         terminalViewContainer?.ghosttyConfigDidChange(ghostty.config, preferredBackgroundColor: window.preferredBackgroundColor)
     }
 
-    /// Reapply the native titlebar font after the shared sidebar text size
-    /// changes. The regular appearance path also calls this logic on focus,
-    /// fullscreen, and configuration updates, so the size cannot drift back.
+    /// Each sidebar root observes the shared preference and its own pane.
     func sessionSidebarFontSizeDidChange() {
-        for controller in Self.all {
-            guard controller.usesSessionSidebar,
-                  let window = controller.window as? TerminalWindow,
-                  let focusedSurface = controller.focusedSurface else { continue }
-            controller.syncTitlebarFont(window, surfaceConfig: focusedSurface.derivedConfig)
-        }
+        guard usesSessionSidebar, let window = window as? TerminalWindow,
+              let surface = sessionMetadata.boundSurface else { return }
+        syncTitlebarFont(window, surfaceConfig: surface.derivedConfig)
     }
 
     /// Set the font for the window and tab titles. Sidebar windows use the
@@ -1162,7 +1157,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         surfaceConfig: Ghostty.SurfaceView.DerivedConfig
     ) {
         if usesSessionSidebar {
-            let size = CGFloat(TerminalSessionSidebarPreferences.storedSessionFontSize)
+            let size = TerminalSessionSidebarPreferences.displayedFontSize(
+                base: TerminalSessionSidebarPreferences.storedSessionFontSize,
+                terminal: sessionMetadata.fontSizePoints.value
+            )
             window.titlebarFont = surfaceConfig.windowTitleFontFamily.flatMap { NSFont(name: $0, size: size) }
                 ?? FlashTheme.interfaceFont(size)
         } else if let titleFontName = surfaceConfig.windowTitleFontFamily {
@@ -1836,6 +1834,23 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         window.contentView = container
+
+        // The nib alone leaves only 240 pt for terminal output between both
+        // sidebars. Seed a wider workspace before AppKit restores a saved frame.
+        if usesSessionSidebar, defaultSize == nil,
+           let screen = window.screen ?? NSScreen.main {
+            let width = TerminalSessionRootView.initialWorkspaceWidth(
+                windowWidth: window.frame.width,
+                screenWidth: screen.visibleFrame.width,
+                sidebarVisible: sessionSidebarIsVisible,
+                filesVisible: fileBrowserIsVisible
+            )
+            if width > window.frame.width {
+                var frame = window.frame
+                frame.size.width = width
+                window.setFrame(frame, display: false)
+            }
+        }
 
         // If we have a default size, we want to apply it.
         if let defaultSize {

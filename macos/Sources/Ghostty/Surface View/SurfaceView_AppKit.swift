@@ -69,6 +69,10 @@ extension Ghostty {
 
     /// The NSView implementation for a terminal surface.
     class SurfaceView: OSSurfaceView, Codable, Identifiable {
+        // Drafts belong to a PTY, not the window currently displaying it.
+        // They are intentionally excluded from the restoration archive.
+        lazy var promptDraft = TerminalPromptDraft()
+
         // The current title of the surface as defined by the pty. This can be
         // changed with escape codes.
         @Published private(set) var title: String = "" {

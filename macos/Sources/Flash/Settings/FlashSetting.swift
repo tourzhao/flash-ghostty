@@ -171,7 +171,7 @@ enum FlashWorkspaceSetting: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .fontSize: return "Session label size"
+        case .fontSize: return "Sidebar base text size"
         case .cardHeight: return "Session card height"
         case .sidebarWidth: return "Sidebar width"
         case .browserWidth: return "Browser width"
@@ -180,6 +180,7 @@ enum FlashWorkspaceSetting: String, CaseIterable, Identifiable {
     }
     var help: String? {
         switch self {
+        case .fontSize: return "Both sidebars use this size at 13 pt terminal text and follow the focused pane’s zoom."
         case .cardHeight: return "Taller cards show more of each session’s last instruction. Applies to all sessions."
         case .hiddenFiles: return "Include files and folders whose names begin with a dot."
         default: return nil

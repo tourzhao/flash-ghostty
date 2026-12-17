@@ -94,7 +94,11 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
         selector.doubleClick()
         let field = element(withIdentifier: "\(rowIdentifier).name-field", in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.typeText("Session Alpha")
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
+        field.typeKey("a", modifierFlags: .command)
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
+        pasteText("Session Alpha", into: field)
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
         field.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(app.buttons["Select Session Alpha"].waitForExistence(timeout: 5))
     }
@@ -110,19 +114,114 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
 
         let search = element(withIdentifier: "terminal-session-sidebar.search", in: app)
         search.click()
-        search.typeText("/tmp")
+        // An active input method can turn synthetic keystrokes into an
+        // unfinished composition. Exercise the filter with committed text.
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
+        pasteText("/tmp", into: search)
         XCTAssertTrue(waitForSessionCount(2, in: app))
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
         search.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(waitForSelectedSession(at: 0, count: 2, in: app))
         XCTAssertEqual(search.value as? String, "/tmp")
         search.click()
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
         search.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(app.buttons["terminal-session-sidebar.clear-search"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(waitForSessionCount(2, in: app))
     }
 
     @MainActor
+    func testBothSidebarsFollowTerminalFontSizeAndReset() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("flash-sidebar-font-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data().write(to: directory.appendingPathComponent("sample.swift"))
+        try updateConfig("command = /bin/zsh\nworking-directory = \(directory.path)")
+
+        let app = try isolatedGhosttyApplication(testName: #function)
+        app.launchEnvironment["GHOSTTY_TEST_EXPOSE_SIDEBAR_FONT_SIZE"] = "true"
+        app.launch()
+        XCTAssertTrue(waitForSessionCount(1, in: app))
+        XCTAssertTrue(app.buttons["sample.swift"].waitForExistence(timeout: 10))
+
+        assertSidebarSizes(12, in: app)
+        let terminal = app.groups["Terminal pane"]
+        terminal.typeKey("=", modifierFlags: .command)
+        assertSidebarSizes(13, in: app)
+        terminal.typeKey("-", modifierFlags: .command)
+        assertSidebarSizes(12, in: app)
+        // Reset from below the original size so an ignored shortcut cannot pass.
+        terminal.typeKey("-", modifierFlags: .command)
+        assertSidebarSizes(11, in: app)
+        terminal.typeKey("0", modifierFlags: .command)
+        assertSidebarSizes(12, in: app)
+    }
+
+    @MainActor
+    func testSidebarZoomFollowsSplitFocusWithoutFontInheritance() throws {
+        try updateConfig("""
+            command = /bin/cat
+            working-directory = /private/tmp
+            font-size = 15.5
+            window-inherit-font-size = false
+            keybind = ctrl+shift+u=set_font_size:22
+            """)
+        let app = try isolatedGhosttyApplication(testName: #function)
+        app.launchEnvironment["GHOSTTY_TEST_EXPOSE_SIDEBAR_FONT_SIZE"] = "true"
+        app.launch()
+        XCTAssertTrue(waitForSessionCount(1, in: app))
+        assertSidebarSizes(14.5, in: app)
+        let terminal = app.groups["Terminal pane"]
+        terminal.typeKey("u", modifierFlags: [.control, .shift])
+        assertSidebarSizes(21, in: app)
+        XCTAssertTrue(waitForSessionCardHeight(53, count: 1, in: app))
+        terminal.typeKey("d", modifierFlags: .command)
+        let left = app.groups["Left pane"]
+        let right = app.groups["Right pane"]
+        XCTAssertTrue(left.waitForExistence(timeout: 5))
+        XCTAssertTrue(right.waitForExistence(timeout: 5))
+        right.textViews.firstMatch.click()
+        assertSidebarSizes(14.5, in: app)
+        left.textViews.firstMatch.click()
+        assertSidebarSizes(21, in: app)
+        app.typeKey("0", modifierFlags: .command)
+        assertSidebarSizes(14.5, in: app)
+        XCTAssertTrue(waitForSessionCardHeight(48, count: 1, in: app))
+    }
+
+    @MainActor
+    private func assertSidebarSizes(
+        _ expected: Double,
+        in app: XCUIApplication,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let sessions = app.groups["terminal-session-sidebar"]
+        let files = element(withIdentifier: "terminal-file-sidebar", in: app)
+        let predicate = NSPredicate { _, _ in
+            Double(sessions.label) == expected && Double(files.label) == expected
+        }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: app)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation], timeout: 10), .completed,
+            "Expected \(expected) pt, got sessions \(sessions.label), files \(files.label)",
+            file: file, line: line
+        )
+        // The input-source indicator can briefly cover the terminal after a
+        // shortcut. Let it disappear before XCTest sends the next key.
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5), file: file, line: line)
+    }
+
+    @MainActor
     func testSessionCardHeightCommitsUniformlyAndPersistsForNewSessions() throws {
+        // Relaunch with a fresh window. Only the preference should persist,
+        // without a prompt to restore the three tabs created below.
+        try updateConfig("""
+            command = /bin/zsh
+            working-directory = /private/tmp
+            window-save-state = never
+            """)
         let app = try isolatedGhosttyApplication(testName: #function)
         app.launch()
         XCTAssertTrue(waitForSessionCount(1, in: app))
@@ -194,11 +293,16 @@ final class GhosttySessionSidebarUITests: GhosttyCustomConfigCase {
         let nameField = element(withIdentifier: "\(rowIdentifier).name-field", in: app)
         XCTAssertTrue(nameField.waitForExistence(timeout: 5))
         XCTAssertTrue(nameField.isHittable)
-        nameField.typeText("Compact session")
+        // Use a long numeric title so phonetic input methods don't open a
+        // candidate window over Save while exercising the narrow name field.
+        let title = "1234 5678 9012 3456"
+        XCTAssertTrue(app.dialogs.firstMatch.waitForNonExistence(timeout: 5))
+        nameField.typeText(title)
+        XCTAssertEqual(nameField.value as? String, title)
         let save = app.buttons["\(rowIdentifier).save-name"]
         XCTAssertTrue(save.isHittable)
         save.click()
-        XCTAssertTrue(app.buttons["Select Compact session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Select \(title)"].waitForExistence(timeout: 5))
         XCTAssertTrue(waitForSessionCardHeight(48, count: 1, in: app))
     }
 

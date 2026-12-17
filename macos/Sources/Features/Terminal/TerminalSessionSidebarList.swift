@@ -1,14 +1,23 @@
 import AppKit
 import Combine
 import Foundation
+import GhosttyKit
 import SwiftUI
 
 struct TerminalSessionSidebar: View {
     @ObservedObject private var controller: TerminalController
     @ObservedObject private var workspace: SessionWorkspace
+    @ObservedObject private var projectRoots: SessionProjectRoots
+    @AppStorage("SessionSidebarProjects", store: TerminalSessionSidebarPreferences.store)
+    private var storedProjects = Data()
     @Binding private var sessionFontSize: Double
+    private let effectiveSessionFontSize: Double
     @Binding private var sessionRowHeight: Double
     private let refreshGeneration: UInt
+    @AppStorage(
+        TerminalSessionSidebarPreferences.groupByProjectKey,
+        store: TerminalSessionSidebarPreferences.store
+    ) private var groupByProject = true
     @StateObject private var search = TerminalSessionSidebarSearch()
     @State private var isFontSizePopoverPresented = false
     @FocusState private var isSearchFocused: Bool
@@ -16,22 +25,21 @@ struct TerminalSessionSidebar: View {
     init(
         controller: TerminalController,
         sessionFontSize: Binding<Double>,
+        effectiveSessionFontSize: Double,
         sessionRowHeight: Binding<Double>,
         refreshGeneration: UInt
     ) {
         _controller = ObservedObject(wrappedValue: controller)
         _workspace = ObservedObject(wrappedValue: controller.sessionWorkspace)
+        _projectRoots = ObservedObject(wrappedValue: controller.sessionWorkspace.projectRoots)
         _sessionFontSize = sessionFontSize
+        self.effectiveSessionFontSize = effectiveSessionFontSize
         _sessionRowHeight = sessionRowHeight
         self.refreshGeneration = refreshGeneration
     }
 
-    private var effectiveSessionFontSize: Double {
-        TerminalSessionSidebarPreferences.sessionFontSize(sessionFontSize)
-    }
-
     private var effectiveSessionRowHeight: Double {
-        TerminalSessionSidebarPreferences.sessionRowHeight(sessionRowHeight)
+        TerminalSessionSidebarPreferences.displayedRowHeight(base: sessionRowHeight, fontSize: effectiveSessionFontSize)
     }
 
     private var sessionControllers: [TerminalController] {
@@ -47,20 +55,29 @@ struct TerminalSessionSidebar: View {
         let query = workspace.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         let sources = SearchSources(sessions: sessions)
         let labels = sessions.map(\.sidebarLabel)
-        let projectTitles = TerminalSessionSidebarLabel.projectTitles(for: labels)
-        let visibleSessions = zip(sessions, labels).compactMap { session, label in
-            search.matches(ObjectIdentifier(session), query: query, label: label) ? session : nil
+        let visible = sessions.indices.filter { index in
+            search.matches(
+                ObjectIdentifier(sessions[index]), query: query, label: labels[index], grouped: groupByProject
+            )
         }
+        let directories = groupByProject ? Set(labels.compactMap(\.path)) : []
+        let projects = SessionProjectPreferences(data: storedProjects)
+        let layout = TerminalSessionSidebarLayout(
+            labels: labels, visible: visible, grouped: groupByProject,
+            roots: projectRoots.paths, projects: projects, searching: !query.isEmpty
+        )
 
         VStack(spacing: 0) {
-            header(visibleSessions: visibleSessions, query: query)
+            newSessionBar
+            header(first: layout.firstSession.map { sessions[$0] }, count: visible.count, query: query)
 
-            if visibleSessions.isEmpty {
+            if layout.items.isEmpty {
                 emptySearchResult
             } else {
-                sessionList(visibleSessions, all: sessions, projectTitles: projectTitles, searchQuery: query)
+                sessionList(layout, all: sessions, searchQuery: query, projects: projects)
             }
         }
+        .task(id: directories) { await projectRoots.observe(directories) }
         .onAppear { observeSearch(sources) }
         .onChange(of: sources) { observeSearch($0) }
         .onDisappear { search.stopObserving() }
@@ -75,37 +92,73 @@ struct TerminalSessionSidebar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Session Sidebar")
         .accessibilityIdentifier("terminal-session-sidebar")
+        .sidebarFontSizeForTesting(effectiveSessionFontSize)
+    }
+
+    private enum RowID: Hashable {
+        case project(String?)
+        case session(SessionWorkspace.SessionID)
     }
 
     private struct RevealTarget: Equatable {
-        let id: SessionWorkspace.SessionID
+        let id: RowID
         let index: Int
         let rowHeight: Double
     }
 
     private func sessionList(
-        _ visible: [TerminalController],
+        _ layout: TerminalSessionSidebarLayout,
         all: [TerminalController],
-        projectTitles: [String: String],
-        searchQuery: String
+        searchQuery: String,
+        projects: SessionProjectPreferences
     ) -> some View {
-        let index = visible.firstIndex(where: controller.isSessionSelectedFromSidebar) ?? 0
-        let target = RevealTarget(id: visible[index].sessionID, index: index, rowHeight: effectiveSessionRowHeight)
+        // Keep the session's identity even when a cd moves it beneath another
+        // header or a search hides its neighbors.
+        // A lazy row can outlive an AppStorage grouping change. Use this
+        // layout's mode together with its matching project path indices.
+        let grouped = !layout.projectPaths.isEmpty
+        let rows = layout.items.map { item -> (id: RowID, item: TerminalSessionSidebarLayout.Item) in
+            switch item {
+            case .project(let project): return (.project(project.path), item)
+            case .session(let index): return (.session(all[index].sessionID), item)
+            }
+        }
+        let selected = all.firstIndex { controller.isSessionSelectedFromSidebar($0) }
+        let selectedProject = grouped ? selected.flatMap { layout.projectPaths[$0] } : nil
+        let index = rows.firstIndex { row in
+            guard case .session(let index) = row.item else { return false }
+            return selected == index
+        } ?? rows.firstIndex { $0.id == .project(selectedProject) } ?? 0
+        let target = RevealTarget(id: rows[index].id, index: index, rowHeight: effectiveSessionRowHeight)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 4) {
-                    ForEach(visible, id: \.sessionID) { session in
-                        TerminalSessionSidebarRow(
-                            hostController: controller,
-                            sessionController: session,
-                            sessionMetadata: session.sessionMetadata,
-                            allControllers: all,
-                            projectTitles: projectTitles,
-                            isSelected: controller.isSessionSelectedFromSidebar(session),
-                            fontSize: effectiveSessionFontSize,
-                            rowHeight: effectiveSessionRowHeight,
-                            searchQuery: searchQuery
-                        )
+                    ForEach(rows, id: \.id) { row in
+                        switch row.item {
+                        case .project(let project):
+                            let hidden = project.path.flatMap { layout.collapsedMembers[$0] } ?? []
+                            projectHeader(
+                                project, preferences: projects, searching: !searchQuery.isEmpty,
+                                selected: selectedProject == project.path,
+                                hidden: Set(hidden.map { all[$0].sessionID.rawValue })
+                            )
+                        case .session(let index):
+                            let session = all[index]
+                            TerminalSessionSidebarRow(
+                                hostController: controller,
+                                sessionController: session,
+                                sessionMetadata: session.sessionMetadata,
+                                tabIndex: index,
+                                tabCount: all.count,
+                                projectTitles: layout.projectTitles,
+                                projectPath: grouped ? layout.projectPaths[index] : nil,
+                                grouped: grouped,
+                                isSelected: controller.isSessionSelectedFromSidebar(session),
+                                fontSize: effectiveSessionFontSize,
+                                rowHeight: effectiveSessionRowHeight,
+                                searchQuery: searchQuery
+                            )
+                        }
                     }
                 }
                 .padding([.horizontal, .bottom], 8)
@@ -122,11 +175,175 @@ struct TerminalSessionSidebar: View {
         }
     }
 
-    private func header(visibleSessions: [TerminalController], query: String) -> some View {
+    private func projectHeader(
+        _ project: TerminalSessionSidebarLayout.Project,
+        preferences: SessionProjectPreferences,
+        searching: Bool,
+        selected: Bool,
+        hidden: Set<UUID>
+    ) -> some View {
+        let collapsed = !searching && project.path.map(preferences.collapsed.contains) == true
+        let pinned = project.path.map(preferences.pinned.contains) == true
+        return HStack(spacing: 4) {
+            if let path = project.path {
+                Button {
+                    updateProjects { $0.toggleCollapsed(path) }
+                } label: {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10, weight: .medium))
+                        .frame(width: 18, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .disabled(searching || project.count == 0)
+                .help(collapsed ? "Expand project" : "Collapse project")
+                .accessibilityLabel("\(collapsed ? "Expand" : "Collapse") \(project.title)")
+                .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+                .accessibilityIdentifier("terminal-session-sidebar.project.toggle")
+            } else {
+                Image(systemName: "square.stack").accessibilityHidden(true)
+            }
+            Text(verbatim: project.title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(selected ? FlashTheme.text : FlashTheme.secondaryText)
+                .help(project.path ?? project.title)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityValue(project.path ?? "")
+                .accessibilityIdentifier("terminal-session-sidebar.project")
+                .frame(minHeight: 22)
+                .overlay {
+                    // Keep the heading readable as text and the chevron as
+                    // the single accessible disclosure button.
+                    if !searching, project.count > 0, let path = project.path {
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture { updateProjects { $0.toggleCollapsed(path) } }
+                            .accessibilityHidden(true)
+                    }
+                }
+            if !hidden.isEmpty {
+                ProjectCount(sessions: hidden, fontSize: effectiveSessionFontSize)
+                    .id(hidden)
+            } else {
+                Self.sessionCount(project.count, fontSize: effectiveSessionFontSize)
+            }
+            if let path = project.path {
+                Button {
+                    updateProjects { $0.togglePin(path) }
+                } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                        .foregroundStyle(pinned ? FlashTheme.accent : FlashTheme.secondaryText)
+                        .opacity(pinned ? 1 : 0.75)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .help(pinned ? "Unpin project" : "Pin project")
+                .accessibilityLabel("\(pinned ? "Unpin" : "Pin") \(project.title)")
+                .accessibilityValue(pinned ? "Pinned" : "Unpinned")
+                .accessibilityIdentifier("terminal-session-sidebar.project.pin")
+
+                Button {
+                    newProjectSession(at: path)
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .help("New session in \(path)")
+                .accessibilityLabel("New session in \(project.title)")
+                .accessibilityIdentifier("terminal-session-sidebar.project.new-session")
+            }
+        }
+        .buttonStyle(.plain)
+        .font(FlashTheme.font(max(10, effectiveSessionFontSize - 1), weight: .medium))
+        .foregroundStyle(FlashTheme.secondaryText)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(
+            selected && collapsed ? FlashTheme.selection : .clear,
+            in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
+        )
+    }
+
+    private static func sessionCount(_ count: Int, fontSize: Double) -> some View {
+        Text("\(count)")
+            .font(FlashTheme.font(max(10, fontSize - 2)))
+            .monospacedDigit()
+            .accessibilityLabel(count == 1 ? "1 session" : "\(count) sessions")
+    }
+
+    private struct ProjectCount: View {
+        let sessions: Set<UUID>
+        let fontSize: Double
+        @State private var count = 0
+
+        var body: some View {
+            HStack(spacing: 5) {
+                if count > 0 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                        Text("\(count)").monospacedDigit()
+                    }
+                    .fixedSize()
+                    .foregroundStyle(FlashTheme.needsInput)
+                    .help(count == 1 ? "1 session needs input" : "\(count) sessions need input")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Sessions needing input")
+                    .accessibilityValue("\(count)")
+                    .accessibilityIdentifier("terminal-session-sidebar.project.waiting")
+                }
+                TerminalSessionSidebar.sessionCount(sessions.count, fontSize: fontSize)
+            }
+            .onReceive(SessionAttentionCoordinator.shared.waitingCount(for: sessions)) {
+                if count != $0 { count = $0 }
+            }
+        }
+    }
+
+    private func updateProjects(_ change: (inout SessionProjectPreferences) -> Void) {
+        var projects = SessionProjectPreferences(data: storedProjects)
+        change(&projects)
+        storedProjects = projects.data
+    }
+
+    private func newProjectSession(at path: String) {
+        Task { @MainActor in
+            let exists = await Task.detached(priority: .userInitiated) {
+                var directory: ObjCBool = false
+                return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            }.value
+            guard let window = controller.window, window.isVisible, let delegate = NSApp.delegate as? AppDelegate else {
+                return
+            }
+            guard exists else {
+                let alert = NSAlert()
+                alert.messageText = "Project folder unavailable"
+                alert.informativeText = path
+                await alert.beginSheetModal(for: window)
+                return
+            }
+            updateProjects { $0.expand(path) }
+            workspace.sidebarSearch = ""
+            var config = Ghostty.SurfaceConfiguration()
+            // A project tab always starts at the chosen root. Copy only the
+            // inherited font, without allocating the previous working path.
+            if let pointer = delegate.ghostty.config.config, let size = controller.sessionMetadata.fontSizePoints.value {
+                let key = "window-inherit-font-size"
+                var inherit = true
+                _ = ghostty_config_get(pointer, &inherit, key, UInt(key.utf8.count))
+                if inherit { config.fontSize = Float(size) }
+            }
+            config.context = GHOSTTY_SURFACE_CONTEXT_TAB
+            config.workingDirectory = path
+            delegate.requestNewTerminalTab(from: window, baseConfig: config)
+        }
+    }
+
+    private func header(first: TerminalController?, count: Int, query: String) -> some View {
         HStack(spacing: 4) {
             searchField
                 .onSubmit {
-                    if !query.isEmpty, let first = visibleSessions.first {
+                    if !query.isEmpty, let first {
                         controller.selectSessionFromSidebar(first)
                     }
                     returnFocusToTerminal()
@@ -136,21 +353,51 @@ struct TerminalSessionSidebar: View {
                     returnFocusToTerminal()
                 }
 
-            Text("\(visibleSessions.count)")
-                .font(FlashTheme.font(10))
+            Text("\(count)")
+                .font(FlashTheme.font(max(9, effectiveSessionFontSize - 2)))
                 .monospacedDigit()
                 .foregroundStyle(FlashTheme.secondaryText)
                 .fixedSize()
-                .accessibilityLabel("\(visibleSessions.count) sessions")
+                .accessibilityLabel("\(count) sessions")
                 .accessibilityIdentifier("terminal-session-sidebar.count")
 
             fontSizeButton
+        }
+        .padding(.horizontal, 8)
+        .frame(height: FlashTheme.toolbarHeight)
+    }
+
+    private func newSession() {
+        workspace.sidebarSearch = ""
+        if groupByProject, let path = controller.sidebarLabel.path {
+            let project = projectRoots.paths[path] ?? path
+            if SessionProjectPreferences(data: storedProjects).collapsed.contains(project) {
+                updateProjects { $0.expand(project) }
+            }
+        }
+        controller.newSessionFromSidebar()
+    }
+
+    private var newSessionBar: some View {
+        HStack(spacing: 0) {
+            Button(action: newSession) {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .foregroundStyle(FlashTheme.accent)
+                    Text("New session")
+                        .lineLimit(1)
+                }
+                .font(FlashTheme.font(effectiveSessionFontSize, weight: .medium))
+                .frame(maxWidth: .infinity, minHeight: FlashTheme.toolbarHeight, alignment: .leading)
+                .padding(.leading, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("New terminal tab")
+            .accessibilityIdentifier("terminal-session-sidebar.new-session")
 
             Menu {
-                Button {
-                    workspace.sidebarSearch = ""
-                    controller.newSessionFromSidebar()
-                } label: {
+                Button(action: newSession) {
                     Label("New Terminal Tab", systemImage: "terminal")
                 }
                 Button {
@@ -170,7 +417,7 @@ struct TerminalSessionSidebar: View {
                     Label("Split Down", systemImage: "rectangle.split.1x2")
                 }
             } label: {
-                Image(systemName: "plus")
+                Image(systemName: "chevron.down")
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(FlashTheme.secondaryText)
                     .frame(width: 24, height: 24)
@@ -180,12 +427,14 @@ struct TerminalSessionSidebar: View {
             .menuIndicator(.hidden)
             .tint(FlashTheme.secondaryText)
             .fixedSize()
+            .padding(.trailing, 4)
             .help("New terminal tab, window, or split")
-            .accessibilityLabel("New Session")
+            .accessibilityLabel("New Session Options")
             .accessibilityIdentifier("terminal-session-sidebar.new")
         }
+        .background(FlashTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius))
         .padding(.horizontal, 8)
-        .frame(height: FlashTheme.toolbarHeight)
+        .padding(.vertical, 5)
     }
 
     private var fontSizeButton: some View {
@@ -205,20 +454,17 @@ struct TerminalSessionSidebar: View {
         .buttonStyle(.plain)
         .popover(isPresented: $isFontSizePopoverPresented, arrowEdge: .bottom) {
             TerminalSessionAppearancePopover(
-                value: effectiveSessionFontSize,
-                rowHeight: effectiveSessionRowHeight,
-                onCommit: { fontSize, rowHeight in
+                value: sessionFontSize,
+                rowHeight: sessionRowHeight,
+                grouped: groupByProject,
+                onCommit: { fontSize, rowHeight, grouped in
+                    if let grouped { groupByProject = grouped }
                     if let rowHeight { sessionRowHeight = rowHeight }
-                    if let fontSize {
-                        sessionFontSize = fontSize
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak controller = controller] in
-                            controller?.sessionSidebarFontSizeDidChange()
-                        }
-                    }
+                    if let fontSize { sessionFontSize = fontSize }
                 }
             )
         }
-        .help("Session appearance: text size and card height")
+        .help("Session grouping, text size and card height")
         .accessibilityLabel("Session Appearance")
         .accessibilityIdentifier("terminal-session-sidebar.font-size")
     }
@@ -236,7 +482,7 @@ struct TerminalSessionSidebar: View {
                 prompt: Text("Search").foregroundColor(FlashTheme.secondaryText)
             )
                 .textFieldStyle(.plain)
-                .font(FlashTheme.font(12))
+                .font(FlashTheme.font(effectiveSessionFontSize))
                 .focused($isSearchFocused)
                 .help("Search by name, directory, tool, or last instruction")
                 .accessibilityLabel("Search Sessions")
@@ -259,7 +505,7 @@ struct TerminalSessionSidebar: View {
         }
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity)
-        .frame(height: 24)
+        .frame(height: max(24, ceil(effectiveSessionFontSize * 1.25)))
         .background(
             isSearchFocused ? FlashTheme.field : .clear,
             in: RoundedRectangle(cornerRadius: FlashTheme.cornerRadius)
@@ -280,7 +526,7 @@ struct TerminalSessionSidebar: View {
                 .accessibilityHidden(true)
 
             Text("No matching sessions")
-                .font(FlashTheme.font(12))
+                .font(FlashTheme.font(effectiveSessionFontSize))
                 .foregroundStyle(FlashTheme.secondaryText)
 
             if !workspace.sidebarSearch.isEmpty {
@@ -288,7 +534,7 @@ struct TerminalSessionSidebar: View {
                     workspace.sidebarSearch = ""
                 }
                 .buttonStyle(.plain)
-                .font(FlashTheme.font(12))
+                .font(FlashTheme.font(effectiveSessionFontSize))
                 .foregroundStyle(FlashTheme.accent)
                 .accessibilityIdentifier("terminal-session-sidebar.empty-clear-search")
             }
@@ -351,18 +597,22 @@ private struct TerminalSessionAppearancePopover: View {
 
     private let initialValue: Double
     private let initialRowHeight: Double
-    private let onCommit: (Double?, Double?) -> Void
+    private let initialGrouping: Bool
+    private let onCommit: (Double?, Double?, Bool?) -> Void
     @State private var draftValue: Double
     @State private var draftRowHeight: Double
+    @State private var draftGrouping: Bool
 
-    init(value: Double, rowHeight: Double, onCommit: @escaping (Double?, Double?) -> Void) {
+    init(value: Double, rowHeight: Double, grouped: Bool, onCommit: @escaping (Double?, Double?, Bool?) -> Void) {
         let value = TerminalSessionSidebarPreferences.sessionFontSize(value)
         let rowHeight = TerminalSessionSidebarPreferences.sessionRowHeight(rowHeight)
         self.initialValue = value
         self.initialRowHeight = rowHeight
+        self.initialGrouping = grouped
         self.onCommit = onCommit
         _draftValue = State(initialValue: value)
         _draftRowHeight = State(initialValue: rowHeight)
+        _draftGrouping = State(initialValue: grouped)
     }
 
     private var effectiveValue: Double {
@@ -377,6 +627,12 @@ private struct TerminalSessionAppearancePopover: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Session Appearance")
                 .font(FlashTheme.font(12, weight: .medium))
+
+            Toggle("Group by project", isOn: $draftGrouping)
+                .toggleStyle(.checkbox)
+                .font(FlashTheme.font(12))
+                .help("Group sessions by Git worktree or working folder. Turn off to show native tab order.")
+                .accessibilityIdentifier("terminal-session-sidebar.group-by-project")
 
             HStack {
                 Text("Density")
@@ -397,13 +653,13 @@ private struct TerminalSessionAppearancePopover: View {
             }
 
             HStack(spacing: 8) {
-                Text("Session text")
+                Text("Sidebar text")
                     .font(FlashTheme.font(12))
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 controlButton(
                     systemName: "textformat.size.smaller",
-                    help: "Decrease Session text font size",
+                    help: "Decrease sidebar base text size",
                     identifier: "terminal-session-sidebar.font-size.session.decrease"
                 ) {
                     adjust(by: -TerminalSessionSidebarPreferences.fontSizeStep)
@@ -417,7 +673,7 @@ private struct TerminalSessionAppearancePopover: View {
                     .font(FlashTheme.monoFont(11))
                     .monospacedDigit()
                     .frame(width: 50)
-                    .accessibilityLabel("Session text font size")
+                    .accessibilityLabel("Sidebar base text size")
                     .accessibilityValue(
                         "\(TerminalSessionSidebarPreferences.label(for: effectiveValue)) points"
                     )
@@ -427,7 +683,7 @@ private struct TerminalSessionAppearancePopover: View {
 
                 controlButton(
                     systemName: "textformat.size.larger",
-                    help: "Increase Session text font size",
+                    help: "Increase sidebar base text size",
                     identifier: "terminal-session-sidebar.font-size.session.increase"
                 ) {
                     adjust(by: TerminalSessionSidebarPreferences.fontSizeStep)
@@ -439,7 +695,7 @@ private struct TerminalSessionAppearancePopover: View {
 
                 controlButton(
                     systemName: "arrow.counterclockwise",
-                    help: "Reset Session text font size",
+                    help: "Reset sidebar base text size",
                     identifier: "terminal-session-sidebar.font-size.session.reset"
                 ) {
                     draftValue = TerminalSessionSidebarPreferences.defaultSessionFontSize
@@ -453,7 +709,7 @@ private struct TerminalSessionAppearancePopover: View {
             Divider()
             rowHeightControl
 
-            Text("Changes apply to all sessions when you close this panel. Expanded cards show the working directory and last instruction together.")
+            Text("The base size applies to both sidebars. Zoom follows the focused terminal. Expanded cards show the directory and last instruction together.")
                 .font(FlashTheme.font(11))
                 .foregroundStyle(FlashTheme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -478,10 +734,15 @@ private struct TerminalSessionAppearancePopover: View {
         .onDisappear {
             let value = effectiveValue
             let rowHeight = effectiveRowHeight
-            guard value != initialValue || rowHeight != initialRowHeight else { return }
+            let grouped = draftGrouping
+            guard value != initialValue || rowHeight != initialRowHeight || grouped != initialGrouping else { return }
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                onCommit(value != initialValue ? value : nil, rowHeight != initialRowHeight ? rowHeight : nil)
+                onCommit(
+                    value != initialValue ? value : nil,
+                    rowHeight != initialRowHeight ? rowHeight : nil,
+                    grouped != initialGrouping ? grouped : nil
+                )
             }
         }
     }

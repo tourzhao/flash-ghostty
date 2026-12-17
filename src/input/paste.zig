@@ -193,6 +193,39 @@ pub fn isSafeWith(data: []const u8, opts: Options) bool {
     return isSafe(data);
 }
 
+/// Build one complete prompt frame before handing it to the IO thread.
+/// The caller must verify bracketed paste is enabled when queuing the frame.
+/// Reject malformed UTF-8 and control characters instead of editing the draft.
+pub fn promptFrame(alloc: std.mem.Allocator, data: []const u8) ?[]u8 {
+    if (data.len == 0) return null;
+    const view = std.unicode.Utf8View.init(data) catch return null;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| switch (cp) {
+        '\t', '\n' => {},
+        0...8, 11...31, 0x7f...0x9f => return null,
+        else => {},
+    };
+
+    return std.mem.concat(alloc, u8, &.{ bracketed_prefix, data, bracketed_suffix }) catch null;
+}
+
+test "insertPrompt frames a whole UTF-8 draft without submitting it" {
+    const testing = std.testing;
+    const frame = promptFrame(testing.allocator, "检查\n\t代码 👋") orelse return error.TestUnexpectedResult;
+    defer testing.allocator.free(frame);
+    try testing.expectEqualStrings("\x1b[200~检查\n\t代码 👋\x1b[201~", frame);
+}
+
+test "insertPrompt rejects empty, malformed and control-bearing drafts" {
+    for ([_][]const u8{
+        "",          "\xff",        "\xc0\x9b",     "hello\rworld",
+        "\x00",      "\x03",        "\x7f",         "\u{0085}",
+        "\x1b[200~", "\x1b[201~\n", "\u{009b}201~",
+    }) |data| {
+        try std.testing.expect(promptFrame(std.testing.allocator, data) == null);
+    }
+}
+
 test isSafe {
     const testing = std.testing;
     try testing.expect(isSafe("hello"));

@@ -51,6 +51,10 @@ final class SessionAttentionCoordinator {
         attentionStore.updates(for: sessionID)
     }
 
+    func waitingCount(for sessions: Set<UUID>) -> AnyPublisher<Int, Never> {
+        attentionStore.waitingCount(for: sessions)
+    }
+
     func needsInput(surfaceID: UUID) -> Bool {
         tracker.needsInput(surfaceID: surfaceID)
     }

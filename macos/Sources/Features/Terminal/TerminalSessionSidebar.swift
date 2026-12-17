@@ -31,6 +31,15 @@ struct TerminalSessionRootView: View {
         isVisible ? configuredFileBrowserWidth + fileBrowserDividerWidth : 0
     }
 
+    static func initialWorkspaceWidth(
+        windowWidth: CGFloat, screenWidth: CGFloat, sidebarVisible: Bool, filesVisible: Bool
+    ) -> CGFloat {
+        let sidebars = sidebarChromeWidth(isVisible: sidebarVisible) + fileBrowserChromeWidth(isVisible: filesVisible)
+        guard sidebars > 0 else { return windowWidth }
+        // Leave room for about 86 columns at the bundled font and padding.
+        return max(windowWidth, min(screenWidth * 0.94, 720 + sidebars))
+    }
+
     static func minimumContentWidth(
         isSidebarVisible: Bool,
         isFileBrowserVisible: Bool,
@@ -99,9 +108,10 @@ struct TerminalSessionRootView: View {
     @State private var fileBrowserWidthAtDragStart: Double?
     @State private var liveSidebarWidth: Double?
     @State private var liveFileBrowserWidth: Double?
+    @State private var terminalFontSize: Double?
 
     private var sessionFontSize: Double {
-        TerminalSessionSidebarPreferences.sessionFontSize(storedSessionFontSize)
+        TerminalSessionSidebarPreferences.displayedFontSize(base: storedSessionFontSize, terminal: terminalFontSize)
     }
 
     private var sidebarWidth: Double {
@@ -128,14 +138,23 @@ struct TerminalSessionRootView: View {
         HStack(spacing: 0) {
             sessionSidebarChrome
 
-            TerminalView(
-                ghostty: ghostty,
-                viewModel: controller,
-                delegate: controller
-            )
-            .padding(.top, Self.terminalMetadataHeight)
-            .overlay(alignment: .top) {
-                workingDirectoryHeader
+            VStack(spacing: 0) {
+                TerminalView(
+                    ghostty: ghostty,
+                    viewModel: controller,
+                    delegate: controller
+                )
+                .padding(.top, Self.terminalMetadataHeight)
+                .overlay(alignment: .top) {
+                    workingDirectoryHeader
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                TerminalPromptDock(
+                    controller: controller,
+                    metadata: controller.sessionMetadata,
+                    fontSize: sessionFontSize
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
@@ -148,6 +167,10 @@ struct TerminalSessionRootView: View {
         // stable identifier, label, and value.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("terminal-session-root")
+        .onReceive(controller.sessionMetadata.fontSizePoints) { points in
+            if terminalFontSize != points { terminalFontSize = points }
+        }
+        .onChange(of: sessionFontSize) { _ in controller.sessionSidebarFontSizeDidChange() }
         .background {
             TerminalSessionWindowMinimumWidth(
                 minimumWidth: Self.minimumContentWidth(
@@ -172,6 +195,7 @@ struct TerminalSessionRootView: View {
                 TerminalSessionSidebar(
                     controller: controller,
                     sessionFontSize: $storedSessionFontSize,
+                    effectiveSessionFontSize: sessionFontSize,
                     sessionRowHeight: $storedSessionRowHeight,
                     refreshGeneration: refreshGeneration
                 )
@@ -199,7 +223,7 @@ struct TerminalSessionRootView: View {
             if mountsLiveSidebars {
                 fileBrowserDivider
 
-                TerminalFileBrowserContainer(controller: controller)
+                TerminalFileBrowserContainer(controller: controller, fontSize: sessionFontSize)
                     .equatable()
                     .frame(width: CGFloat(fileBrowserWidth))
                     .frame(maxHeight: .infinity)
@@ -388,6 +412,10 @@ private struct TerminalWorkingDirectoryHeader: View {
                 .accessibilityValue(url?.standardizedFileURL.path ?? "Loading")
                 .accessibilityIdentifier("terminal-session-working-directory.text")
 
+            if let surface = metadata.boundSurface {
+                TerminalPromptToggle(controller: controller, draft: surface.promptDraft)
+            }
+
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 3) {
                     paletteButton
@@ -464,22 +492,39 @@ private struct TerminalWorkingDirectoryHeader: View {
 
 /// Prevents high-frequency terminal metadata changes from rebuilding the
 /// Finder-style file list. The browser observes its narrow session state and
-/// model directly, so equal controller identity is the only parent input that
-/// matters while this sidebar remains mounted.
+/// model directly. Only the owning window and its text size come from the root.
 private struct TerminalFileBrowserContainer: View, Equatable {
     let controller: TerminalController
+    let fontSize: Double
 
     static func == (
         lhs: TerminalFileBrowserContainer,
         rhs: TerminalFileBrowserContainer
     ) -> Bool {
-        lhs.controller === rhs.controller
+        lhs.controller === rhs.controller && lhs.fontSize == rhs.fontSize
     }
 
     var body: some View {
-        FlashFileBrowserSidebar(controller: controller) {
+        FlashFileBrowserSidebar(controller: controller, fileNameSize: fontSize) {
             controller.toggleFileBrowser()
         }
+    }
+}
+
+extension View {
+    /// Let UI tests read the rendered size without replacing row accessibility values.
+    @ViewBuilder
+    func sidebarFontSizeForTesting(_ size: Double) -> some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["GHOSTTY_TEST_EXPOSE_SIDEBAR_FONT_SIZE"] == "true" {
+            // AppKit groups expose labels but can discard AXValue.
+            accessibilityLabel(Text(verbatim: String(size)))
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 

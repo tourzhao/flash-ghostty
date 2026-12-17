@@ -3313,6 +3313,29 @@ pub fn textCallback(self: *Surface, text: []const u8) !void {
     try self.completeClipboardPaste(text, true);
 }
 
+/// Insert a draft without submitting it. Unlike ordinary pastes, a draft
+/// must never fall back to converting line breaks into Return keystrokes.
+pub fn insertPrompt(self: *Surface, text: []const u8) bool {
+    if (self.readonly or self.child_exited) return false;
+    const frame = input.paste.promptFrame(self.alloc, text) orelse return false;
+
+    // Check the live mode and queue a single, fully framed write under the
+    // same lock. Never send a partial frame if allocation fails.
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    const t = &self.io.terminal;
+    if (!t.modes.get(.bracketed_paste) or t.flags.password_input) {
+        self.alloc.free(frame);
+        return false;
+    }
+
+    self.scrollToBottom() catch |err| {
+        log.warn("error scrolling to bottom err={}", .{err});
+    };
+    self.queueIo(.{ .write_alloc = .{ .alloc = self.alloc, .data = frame } }, .locked);
+    return true;
+}
+
 /// Callback for when the surface is fully visible or not, regardless
 /// of focus state. This is used to pause rendering when the surface
 /// is not visible, and also re-render when it becomes visible again.
@@ -6722,6 +6745,29 @@ fn presentSurface(self: *Surface) !void {
 /// not available on a particular platform.
 pub fn getProcessInfo(self: *Surface, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
     return self.io.getProcessInfo(info);
+}
+
+test "insertPrompt refuses readonly, exited, unbracketed and password surfaces" {
+    const testing = std.testing;
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.alloc = testing.allocator;
+    surface.readonly = true;
+    surface.child_exited = false;
+    try testing.expect(!surface.insertPrompt("draft"));
+    surface.readonly = false;
+    surface.child_exited = true;
+    try testing.expect(!surface.insertPrompt("draft"));
+
+    var mutex: std.Io.Mutex = .init;
+    surface.renderer_state.mutex = &mutex;
+    surface.child_exited = false;
+    surface.io.terminal.modes = .{};
+    surface.io.terminal.flags = .{};
+    try testing.expect(!surface.insertPrompt("line one\nline two"));
+    surface.io.terminal.modes.set(.bracketed_paste, true);
+    surface.io.terminal.flags.password_input = true;
+    try testing.expect(!surface.insertPrompt("draft"));
 }
 
 test "queueIo frees allocated writes in readonly mode" {

@@ -195,6 +195,21 @@ class TerminalWindow: NSWindow {
     override var canBecomeKey: Bool { return true }
     override var canBecomeMain: Bool { return true }
 
+    // Terminal shortcuts can be physical keys. A focused AppKit text editor
+    // should receive ordinary paste even when the active IME changes the
+    // menu key equivalent. Leave terminal surfaces and file lists alone.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if TerminalPromptShortcuts.handle(event, in: self) { return true }
+        if event.type == .keyDown,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "v",
+           let editor = firstResponder as? NSTextView, editor.isEditable {
+            editor.paste(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if tabTitleEditor.handleMouseDown(event) {
             return
